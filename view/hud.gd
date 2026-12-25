@@ -39,6 +39,9 @@ var _clock: Label
 var _steel: Label
 var _power: Label
 var _wagon: Label
+var _goal: Label
+var _skip: Button
+var _no_hints: Button
 var _speed: Array[Button] = []
 var _hint: PanelContainer
 var _hint_text: Label
@@ -55,6 +58,8 @@ var _toasts: VBoxContainer
 var _times: Label
 var _letters: Array[Control] = []
 var _left: VBoxContainer
+var _study_n := -1
+var _study_t := 0
 var _view_button: Button
 var _castle_said := {}
 var _last_letter := -1000
@@ -72,8 +77,8 @@ func setup(g: Node) -> void:
 	_hint_head = Look.label("", 14, Look.GOLD); v.add_child(_hint_head)
 	_hint_text = Look.label("", 16); _hint_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART; _hint_text.custom_minimum_size = Vector2(236, 0); v.add_child(_hint_text)
 	var h := HBoxContainer.new(); v.add_child(h)
-	h.add_child(Look.button("Skip", func() -> void: step += 1; _update_hint()))
-	h.add_child(Look.button("No hints", func() -> void: hints_on = false; _update_hint()))
+	_skip = Look.button("Skip", func() -> void: step += 1; _update_hint()); h.add_child(_skip)
+	_no_hints = Look.button("No hints", func() -> void: hints_on = false; _update_hint()); h.add_child(_no_hints)
 	_left.add_child(_hint)
 	_warn = VBoxContainer.new(); _warn.mouse_filter = Control.MOUSE_FILTER_IGNORE; _left.add_child(_warn)
 	_make_bar()
@@ -81,7 +86,7 @@ func setup(g: Node) -> void:
 	_info_text = Look.label("", 15); _info.add_child(_info_text)
 	_toasts = VBoxContainer.new(); _toasts.mouse_filter = Control.MOUSE_FILTER_IGNORE; _toasts.alignment = BoxContainer.ALIGNMENT_END; root.add_child(_toasts)
 	_times = Look.label("", 14, Look.MUTED); _times.visible = false; _times.add_theme_stylebox_override("normal", Look.box(Color(Look.BG2, 0.85), Color(Look.LINE, 0.4), 4, 1, 6)); root.add_child(_times)
-	hints_on = game.start == "new"
+	if game.start != "new": step = _steps().size() + int(game.start == "loaded")          # only the last word: what the war is about
 	time_changed(); tool_changed(); _update_hint(); _layout()
 
 func reset() -> void:                                      # another valley was loaded
@@ -106,6 +111,7 @@ func _make_state() -> Control:
 	_wagon = Look.label("", 15, Look.GOLD); v.add_child(_wagon)
 	_steel = Look.label("", 15); v.add_child(_steel)
 	_power = Look.label("", 15); v.add_child(_power)
+	_goal = Look.label("", 15, Look.OK); _goal.mouse_filter = Control.MOUSE_FILTER_PASS; _goal.tooltip_text = "You win when two of his three fortresses fall, at the right ends of the lines above.\nYou lose when he comes down one pass into the valley, at the left end."; v.add_child(_goal)
 	return p
 
 func _time_button(i: int) -> void:
@@ -117,7 +123,7 @@ func _tool_button(t: int) -> void:
 	else: game.take(t)
 
 func _make_bar() -> void:
-	_tip = PanelContainer.new(); root.add_child(_tip)
+	_tip = PanelContainer.new(); _tip.mouse_filter = Control.MOUSE_FILTER_IGNORE; root.add_child(_tip)         # only its buttons take clicks, the ground under it stays free
 	_bar = HBoxContainer.new(); _bar.add_theme_constant_override("separation", 5); _bar.mouse_filter = Control.MOUSE_FILTER_IGNORE; root.add_child(_bar)
 	for a: Array in BAR:
 		var b := Look.button("", _tool_button.bind(a[0]))
@@ -146,21 +152,23 @@ func _layout() -> void:
 	var w := root.size.x
 	var h := root.size.y
 	_left.position = Vector2(12, 12); _left.size = Vector2(264, 0)
-	strip.position = Vector2(288, 12); strip.size = Vector2(w - 300, 114)
-	_bar.reset_size(); _bar.position = Vector2((w - _bar.size.x) / 2, h - 74)
-	_tip.reset_size(); _tip.position = Vector2((w - _tip.size.x) / 2, h - 84 - _tip.size.y)
+	strip.position = Vector2(288, 12); strip.size = Vector2(w - 300, Strip.TALL)
+	_bar.reset_size()
+	var k := minf(1.0, (w - 16) / _bar.size.x)             # large texts: the bar shrinks until all of it fits
+	_bar.scale = Vector2(k, k); _bar.position = Vector2((w - _bar.size.x * k) / 2, h - 12 - 62 * k)
+	_tip.reset_size(); _tip.position = Vector2((w - _tip.size.x) / 2, _bar.position.y - 10 - _tip.size.y)
 	_info.reset_size(); _info.position = Vector2(w - _info.size.x - 12, h - 88 - _info.size.y)
 	_toasts.size = Vector2(900, 200); _toasts.position = Vector2((w - 900) / 2, h - 300 - (_tip.size.y if _tip.visible else 0.0))
-	_times.position = Vector2(290, 130)
-	if _pick: _pick.reset_size(); _pick.position = Vector2(w - _pick.size.x - 12, 138)
+	_times.position = Vector2(290, Strip.TALL + 16)
+	if _pick: _pick.reset_size(); _pick.position = Vector2(w - _pick.size.x - 12, Strip.TALL + 24)
 	for n: String in _windows:
 		var c: Control = _windows[n]
-		c.reset_size(); c.position = ((root.size - c.size) / 2).round() if n != "tune" else Vector2(w - c.size.x - 12, 138)
-		c.position.y = maxf(c.position.y, 134)
+		c.reset_size(); c.position = ((root.size - c.size) / 2).round() if n != "tune" else Vector2(w - c.size.x - 12, Strip.TALL + 24)
+		c.position.y = maxf(c.position.y, Strip.TALL + 20)
 	for l in _letters:
 		l.reset_size()
 		var r := strip.column(l.get_meta("p"))
-		l.position = strip.position + Vector2(r.get_center().x - l.size.x / 2, 122)
+		l.position = strip.position + Vector2(r.get_center().x - l.size.x / 2, Strip.TALL + 8)
 		l.position.x = clampf(l.position.x, 12, w - l.size.x - 12)
 
 func _process(d: float) -> void:
@@ -184,6 +192,7 @@ func _update_state() -> void:
 	_steel.add_theme_color_override("font_color", Look.DANGER if s.stock[Data.JEWEL_STEEL] < 15 else Look.TEXT)
 	_power.text = "Power %d of %d kW%s" % [s.demand, s.supply, "" if s.power >= 1000 else ": all at %d%%" % (s.power / 10)]
 	_power.add_theme_color_override("font_color", Look.DANGER if s.power < 1000 else Look.TEXT)
+	_goal.text = "To win: 2 fortresses, taken %d" % s.front.fallen()
 	for t: int in _bar_buttons: _bar_buttons[t].modulate.a = 1.0 if s.has_tech(Data.BUILD[t][5]) else 0.35
 	if _times.visible:
 		var items := 0
@@ -203,7 +212,7 @@ static func recipe_text(k: int) -> String:
 	return "%s\n%s gives %d in %d s" % [Data.ITEM_NAME[k], t if t != "" else "The ground", r[2], r[1]]
 
 func _grid(items: Array, now: int, call_: Callable, columns := 8) -> GridContainer:
-	var g := GridContainer.new(); g.columns = columns
+	var g := GridContainer.new(); g.columns = columns; g.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	for k: int in items:
 		var b := Look.button("" if k > 0 else "Any", call_.bind(k), recipe_text(k) if k > 0 else "Anything")
 		b.custom_minimum_size = Vector2(44, 44); b.toggle_mode = true; b.set_pressed_no_signal(k == now)
@@ -225,7 +234,7 @@ func tool_changed() -> void:
 	_tip.visible = game.tool > 0 or game.mode != ""
 	picked_changed()
 	if not _tip.visible: return
-	var v := VBoxContainer.new(); _tip.add_child(v)
+	var v := VBoxContainer.new(); v.mouse_filter = Control.MOUSE_FILTER_IGNORE; _tip.add_child(v)
 	if game.mode != "":
 		v.add_child(Look.label({"remove": "Remove: click or drag an area. The price comes back in full.", "copy": "Copy: drag an area.", "cut": "Cut: drag an area.", "paste": "Click to build the copy. R turns it, right click ends."}[game.mode], 15))
 		return
@@ -233,6 +242,7 @@ func tool_changed() -> void:
 	v.add_child(Look.label(Data.BUILD[t][0] + ("" if Data.BUILD[t][4] == 0 else "   %d jewel steel" % Data.BUILD[t][4]) + ("" if Data.BUILD[t][3] <= 0 else "   %d kW" % Data.BUILD[t][3]), 16, Look.ACCENT))
 	v.add_child(Look.label(ABOUT[t], 14, Look.MUTED))
 	if t >= Data.KILN and t <= Data.HALL:
+		v.custom_minimum_size.x = 640                      # the same for every recipe, so that the buttons stay where they are
 		v.add_child(_grid(Data.products_of(t), game.opt[t], func(k: int) -> void: game.opt[t] = k; game.main.sound.play("click"); tool_changed()))
 		v.add_child(Look.label(recipe_text(game.opt[t]).replace("\n", ": "), 14))
 	elif t == Data.BELT and game.sim.has_tech("belt2"):
@@ -288,11 +298,12 @@ func describe(id: int, long: bool) -> String:
 		Data.DOCK:
 			for g in Front.GOODS:
 				if s.dock[s.e_opt[id] * Front.GOODS + g] > 0: t += "\n%s: %d" % [Data.ITEM_NAME[Front.ITEM_OF[g]], s.dock[s.e_opt[id] * Front.GOODS + g]]
-			return "Waiting for the wagon:%s\nPut goods here with loader arms." % (t if t != "" else " nothing")
+			var stop: int = game.blocked(s.e_opt[id])
+			return "Waiting for the wagon:%s\n%s" % [t if t != "" else " nothing", "Put goods here with loader arms." if stop == 0 else "%s at the end of the belt %s: take it away with an arm or a splitter." % [Data.ITEM_NAME[stop], "is not for a dock and blocks the rest" if Front.ITEM_OF.find(stop) < 0 else "finds the dock full and blocks the rest"]]
 		Data.WHEEL: return "Water wheel: gives 240 kW"
 		Data.BELT: return "Swift belt, 24 items a second" if s.e_opt[id] > 0 else "Belt, 12 items a second"
 		Data.TUNNEL_IN, Data.TUNNEL_OUT: return "Tunnel"
-		Data.SPLITTER: return "Splitter: %s" % ("shares evenly" if s.e_opt[id] == 0 else "straight on first" if s.e_opt[id] == 1 else "only %s goes straight on" % Data.ITEM_NAME[s.e_opt[id] - 10].to_lower())
+		Data.SPLITTER: return "Splitter: %s" % ("shares each kind of goods evenly" if s.e_opt[id] == 0 else "straight on first" if s.e_opt[id] == 1 else "only %s goes straight on" % Data.ITEM_NAME[s.e_opt[id] - 10].to_lower())
 		Data.ARM: return "Loader arm %s%s" % [["is moving", "waits for something to carry", "waits: the target is full", "", "has no target"][st], "" if s.e_opt[id] == 0 else ", takes only %s" % Data.ITEM_NAME[s.e_opt[id]].to_lower()]
 	var k: int = game.missing(id) if st == Sim.WAITS else 0
 	t = "%s waits for %s" % [Data.BUILD[type][0], Data.ITEM_NAME[k].to_lower()] if k > 0 else Data.BUILD[type][0] + " " + Look.STATE_NAME[st]
@@ -317,7 +328,7 @@ func _update_info() -> void:
 		elif s.occ[c] > 0: t = describe(s.occ[c], false)
 		else: t = Data.GROUND_NAME[s.ground[c]]
 	_info_text.text = t; _info.visible = t != ""
-	_info_text.add_theme_color_override("font_color", Look.DANGER if t != "" and t == game.ghost_why else Look.TEXT)
+	_info_text.add_theme_color_override("font_color", (Look.GOLD if game.ghost_warn.has(true) and not game.ghost_bad.has(true) else Look.DANGER) if t != "" and t == game.ghost_why else Look.TEXT)
 
 func toast(text: String, color := Look.TEXT) -> void:
 	for c in _toasts.get_children():
@@ -398,10 +409,12 @@ func _update_warnings() -> void:
 	var full := 0
 	var none_at := Vector2.ZERO
 	var full_at := Vector2.ZERO
+	var none_id := 0
+	var full_id := 0
 	for id in s.mach:
-		if s.e_state[id] == Sim.NO_POWER: none += 1; none_at = Vector2(s.e_x[id] + 1, s.e_y[id] + 1)
-		elif s.e_state[id] == Sim.JAMMED: full += 1; full_at = Vector2(s.e_x[id] + 1, s.e_y[id] + 1)
-	if none > 0: list.append(["One machine has no power" if none == 1 else "%d machines have no power" % none, none_at, Look.DANGER])
+		if s.e_state[id] == Sim.NO_POWER: none += 1; none_id = id; none_at = Vector2(s.e_x[id] + 1, s.e_y[id] + 1)
+		elif s.e_state[id] == Sim.JAMMED: full += 1; full_id = id; full_at = Vector2(s.e_x[id] + 1, s.e_y[id] + 1)
+	if none > 0: list.append(["One machine has no power" if none == 1 else "%d machines have no power" % none, none_at, Look.DANGER, none_id])
 	elif s.power < 1000: list.append(["Power is short: all are slow", Vector2(45, 54), Look.DANGER])
 	for p in 3:
 		for g in [Front.ARROWS, Front.KIT]:
@@ -409,15 +422,33 @@ func _update_warnings() -> void:
 			if n < 1 or strip.minutes_left(p, g) < 2.0:
 				list.append(["%s: %s" % [Data.PASS_NAME[p], ("no %s" if n < 1 else "%s nearly gone") % ["arrows" if g == Front.ARROWS else "repair kits"]], Vector2(34 + p * 29, 8), Look.WARM])
 				break
-	if full > 0: list.append(["One machine is full" if full == 1 else "%d machines are full" % full, full_at, Look.MUTED])
+	for p in 3:
+		var stop: int = game.blocked(p)
+		if stop > 0 and Front.ITEM_OF.find(stop) < 0: list.append(["%s: %s blocks the belt" % [Data.PASS_NAME[p], Data.ITEM_NAME[stop].to_lower()], Vector2(34 + p * 29, 8), Look.WARM])
+	var study: String = game.study_waits()
+	if study == "" or s.tech_n[s.tech] != _study_n: _study_n = s.tech_n[s.tech] if s.tech >= 0 else -1; _study_t = s.tick
+	if study.contains("academy") or study != "" and s.tick - _study_t > 1800: list.append(["%s: %s" % [Data.TECH[Data.TECH_ORDER[s.tech]][0], study], Vector2.ZERO, Look.WARM])
+	if full > 0: list.append(["One machine is full" if full == 1 else "%d machines are full" % full, full_at, Look.MUTED, full_id])
 	var text := str(list)
 	if _warn.has_meta("text") and _warn.get_meta("text") == text: return
 	_warn.set_meta("text", text)
 	_clear(_warn)
 	for a: Array in list:
-		var b := Look.button(a[0], game.look_at_tile.bind(a[1].x, a[1].y), "Click to go there")
+		var b := Look.button(a[0] + "  >", _go_there.bind(a), "Click to choose a study" if a[1] == Vector2.ZERO else "Click to go there")
 		b.add_theme_font_size_override("font_size", 14); b.add_theme_color_override("font_color", a[2]); b.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		_warn.add_child(b)
+
+func _go_there(a: Array) -> void:                          # shows the place, and marks the machine with its window open
+	if a[1] == Vector2.ZERO: toggle("research"); return
+	game.look_at_tile(a[1].x, a[1].y)
+	if a.size() > 3: game._drop_tool(); game.picked = a[3]; picked_changed()
+
+func _on_belt(k: int) -> bool:
+	var s: Sim = game.sim
+	for l in s.pc * 2:
+		for i in s.cnt[l]:
+			if s.kind[l * Sim.CAP + ((s.head[l] + i) & Sim.MASK)] == k: return true
+	return false
 
 func _count(type: int, opt := 0) -> int:
 	var n := 0
@@ -434,10 +465,10 @@ func _steps() -> Array:                                    # text, done?, where 
 	var docked := 0
 	for p in 3: docked += s.dock[p * Front.GOODS]
 	return [
-		["Three passes hold the enemy back, and their depots are running dry. You feed them. First look around: WASD or drag the ground, the wheel zooms.", game.moved, Rect2()],
+		["Three passes hold the enemy back, and their depots run dry. You feed them. You win when two of his three fortresses fall (right ends of the lines above), and lose when he comes down one pass into the valley (left end). First look around: WASD or drag the ground, the wheel zooms.", game.moved, Rect2()],
 		["Power first. Press 0 and put three water wheels at the canal. They need no wires.", s.wheels >= 3, Rect2(40, 53, 14, 3)],
 		["Copper: press 3 and put an ore rig on the orange ore. Its arrow shows where the ore comes out, R turns it.", _count(Data.RIG, Data.COPPER_ORE) > 0, Rect2(6, 29, 13, 11)],
-		["Press 1 and drag a belt from the arrow of the rig to about here.", s.made[Data.COPPER_ORE] > 8 and _count(Data.BELT) > 5, Rect2(20, 36, 10, 5)],
+		["Press 1 and drag a belt from the arrow of the rig to about here.", s.made[Data.COPPER_BAR] > 0 or _on_belt(Data.COPPER_ORE), Rect2(20, 36, 10, 5)],
 		["Smelt it: a tatara furnace (6) set to copper bars, one tile away from the belt. A loader arm (2) between them brings the ore in: it takes at the ring and puts at the arrow.", s.made[Data.COPPER_BAR] > 1, Rect2(20, 36, 10, 5)],
 		["Lenses: an ore rig on quartz, a belt, and a fine workshop (7) set to lens, with an arm.", s.made[Data.LENS] > 0, Rect2(23, 26, 11, 9)],
 		["Charge cells: a charge works (8) at the canal. It needs copper bars and lenses. Both may come on one belt, the arm picks what is needed.", s.made[Data.CELL] > 1, Rect2(38, 53, 16, 3)],
@@ -445,18 +476,22 @@ func _steps() -> Array:                                    # text, done?, where 
 		["Now the dock: a belt with arrows to Frost Gorge, the middle dock at the top, and an arm that puts them onto it.", docked > 0 or _sent(Front.ARROWS) > 0, Rect2(61, 3, 5, 3)],
 		["The wagons leave every three minutes. Send 40 arrow bundles.", _sent(Front.ARROWS) >= 40, Rect2(61, 3, 5, 3)],
 		["Your first arrows are on their way. When they make a difference, a letter from the pass tells you. Next: repair kits, from jewel steel (iron sand and charcoal) and lacquer, made in an assembly hall (9).", _sent(Front.KIT) > 0, Rect2()],
-		["A splitter (E) shares a belt between the docks. Feed all three passes. Then build an academy (G) and make iron scrolls for it: T shows what it can study.", s.done.count(1) > 0, Rect2()],
+		["A splitter (E) shares a belt between the docks, each kind of goods for itself. Feed all three passes. Then build an academy (G) and make iron scrolls for it: T shows what it can study.", s.done.count(1) > 0, Rect2()],
 	]
 
 func _update_hint() -> void:
 	var l := _steps()
 	while step < l.size() and l[step][1]: step += 1
-	var on := hints_on and step < l.size()
+	var on := hints_on and step <= l.size()
 	_hint.visible = on
-	if on:
+	if on and step == l.size():
+		_hint_head.text = "From here on it is your war"
+		_hint_text.text = "A pass attacks by itself while its depot holds more than 200 arrows and 30 repair kits: the marks on the bars above. Without arrows it falls back. Two of his fortresses taken: you win. One pass lost: he stands in the valley.\nP shows what you make, V what your machines wait for, T new weapons. The guide ends here."
+	elif on:
 		var head := "Step %d of %d" % [step + 1, l.size()]
 		if _hint_head.text != "" and _hint_head.text != head: game.main.sound.play("arrive")
 		_hint_head.text = head; _hint_text.text = l[step][0]
+	_skip.text = "Got it" if step == l.size() else "Skip"; _no_hints.visible = step < l.size()
 
 func hint_place() -> Rect2:
 	if not hints_on: return Rect2()
@@ -504,9 +539,12 @@ func _research(p: Control, v: VBoxContainer) -> void:
 			var t: Array = Data.TECH[r[0]]
 			var why := s.can_research(r[0])
 			var all := maxi(t[1], t[2])
-			r[1].disabled = why != "" or s.tech == i
+			r[1].disabled = why != "" or s.tech == i; r[1].remove_theme_color_override("font_disabled_color")
 			if why != "": r[1].text = why
-			elif s.tech == i: r[1].text = "Studying: %d of %d" % [s.tech_n[i], all]
+			elif s.tech == i:
+				var wait: String = game.study_waits()
+				r[1].text = "%d of %d%s" % [s.tech_n[i], all, ", studying" if wait == "" else ", " + wait]
+				r[1].add_theme_color_override("font_disabled_color", Look.OK if wait == "" else Look.WARM)
 			elif t[3] > 0: r[1].text = "Buy"
 			else: r[1].text = "Study" if s.tech_n[i] == 0 else "Go on: %d of %d" % [s.tech_n[i], all]
 	for id: String in Data.TECH_ORDER:
@@ -516,7 +554,7 @@ func _research(p: Control, v: VBoxContainer) -> void:
 		for a: Array in [[t[1], Data.IRON_SCROLL], [t[2], Data.CLOUD_SCROLL], [t[3], Data.SALVAGE]]:
 			if a[0] > 0: c.add_child(Look.label(str(a[0]), 15)); c.add_child(_picture(a[1], 24))
 		var b := Look.button("", func() -> void: game.act({"op": "research", "id": id}, "click"); game.main.sound.play("click"); live.call())
-		b.custom_minimum_size = Vector2(200, 34); g.add_child(b); rows.append([id, b])
+		b.custom_minimum_size = Vector2(270, 34); g.add_child(b); rows.append([id, b])
 	p.set_meta("live", live); live.call()
 
 func rate(k: int, minutes: int, a: PackedInt64Array, hist: PackedInt32Array) -> float:       # a minute, over the last minutes

@@ -10,23 +10,68 @@ const GOODS: Array[int] = [Front.ARROWS, Front.KIT, Front.BREAKER, Front.ROCKET,
 const MIX_COLOR: Array[Color] = [Color("#ffb0a0"), Color("#ff6a5a"), Color("#c58bff")]
 
 var game: Node
-var past: Array = []                                       # spent goods and lines, every 10 seconds
+const TALL := 134.0
+const EAGER := {Front.ARROWS: 200, Front.KIT: 30}          # with more than this in its depot a pass attacks, see pass_second in front.gd
+
+var past: Array = []                                       # spent goods and depots, every 10 seconds, ten minutes long
+var at_wagon := PackedInt32Array([0, 0, 0])                # the lines when the last wagons left
+var _convoys := -1
 var _t := 0.0
 var _box := Look.box(Color(Look.PANEL, 0.92), Color(Look.LINE, 0.5), 10)
 
 func sim() -> Sim: return game.sim
 
-func reset() -> void: past.clear()
+func reset() -> void: past.clear(); _convoys = -1
 
 func sample() -> void:
 	var f := sim().front
 	if past.is_empty() or f.t - past[-1][0] >= 10:
-		past.append([f.t, f.spent.duplicate(), f.st[0], f.st[Front.SIZE], f.st[Front.SIZE * 2]])
-		if past.size() > 13: past.pop_front()
+		past.append([f.t, f.spent.duplicate(), f.st.duplicate()])
+		if past.size() > 61: past.pop_front()
+	if sim().convoys != _convoys:
+		_convoys = sim().convoys
+		for p in 3: at_wagon[p] = f.st[p * Front.SIZE] / 1000
+
+func _recent() -> Array: return past[maxi(0, past.size() - 13)]      # two minutes ago
+
+func arriving(p: int, g: int) -> float:                    # pieces a minute that reached the depot in the last minutes, -1 = too early to say
+	if past.is_empty(): return -1.0
+	var a: Array = past[0]
+	var f := sim().front
+	if f.t - a[0] < 360: return -1.0                       # at least two convoys
+	var i := p * Front.SIZE + Front.S + g
+	var j := p * Front.GOODS + g
+	return maxf(0.0, (f.st[i] + f.spent[j] - a[2][i] - a[1][j]) * 0.06 / (f.t - a[0]))
+
+func needed(p: int, g: int) -> float:                      # what the pass would use up in a minute if its depot were never empty
+	var f := sim().front
+	var o := p * Front.SIZE
+	var s := f.st.slice(o, o + Front.SIZE)
+	s[Front.S + Front.ARROWS] = (EAGER[Front.ARROWS] - 10) * 1000; s[Front.S + Front.KIT] = 100000
+	var n := s[Front.S + g]
+	f.pass_second(s, 0, p, false)
+	return (n - s[Front.S + g]) * 0.06
+
+func attacks(p: int) -> bool:
+	var i := p * Front.SIZE + Front.S
+	return sim().front.st[i + Front.ARROWS] > EAGER[Front.ARROWS] * 1000 and sim().front.st[i + Front.KIT] > EAGER[Front.KIT] * 1000
+
+func advice(p: int) -> Array:                              # what this pass needs next, one line and its colour
+	var f := sim().front
+	var i := p * Front.SIZE + Front.S
+	if f.st[p * Front.SIZE + Front.HIGH] >= Front.FAR - 10000: return ["His fortress here has fallen", Look.OK]
+	if attacks(p): return ["Its depot is full enough: it attacks", Look.OK]
+	var need := needed(p, Front.ARROWS)
+	var come := arriving(p, Front.ARROWS)
+	if f.st[i + Front.ARROWS] < 5000 or (come >= 0 and come < need and minutes_left(p, Front.ARROWS) < 5):
+		return ["Needs %d arrows a minute%s" % [ceili(need), "" if come < 0 else ", none come" if come < 1 else ", only %d come" % come if come < need else ", %d come" % come], Look.WARM]
+	var a := f.st[i + Front.ARROWS] <= EAGER[Front.ARROWS] * 1000
+	var k := f.st[i + Front.KIT] <= EAGER[Front.KIT] * 1000
+	return ["To attack: over %s" % ("200 arrows and 30 kits" if a and k else "200 arrows" if a else "30 repair kits"), Look.MUTED]
 
 func per_minute(p: int, g: int) -> float:                  # used by the pass, last two minutes
 	if past.is_empty(): return 0.0
-	var a: Array = past[0]
+	var a: Array = _recent()
 	var t: int = sim().front.t - a[0]
 	return (sim().front.spent[p * Front.GOODS + g] - a[1][p * Front.GOODS + g]) / 1000.0 * 60.0 / t if t > 20 else 0.0
 
@@ -35,7 +80,7 @@ func minutes_left(p: int, g: int) -> float:
 	return sim().front.st[p * Front.SIZE + Front.S + g] / 1000.0 / r if r > 0.05 else 999.0
 
 func trend(p: int) -> int:                                 # how far the line moved in the last two minutes, in paces
-	return (sim().front.st[p * Front.SIZE] - past[0][2 + p]) / 1000 if past.size() > 1 else 0
+	return (sim().front.st[p * Front.SIZE] - _recent()[2][p * Front.SIZE]) / 1000 if past.size() > 1 else 0
 
 func reason(p: int) -> Array:                              # one short sentence and its colour
 	var f := sim().front
@@ -44,10 +89,10 @@ func reason(p: int) -> Array:                              # one short sentence 
 	var force := f.st[o + Front.FORCE]
 	var met := f.st[o + Front.MET]
 	var s := o + Front.S
-	if met >= force: return ["pushes forward", Look.OK] if trend(p) > 3 else ["holds", Look.OK]
+	if met >= force: return ["attacks", Look.OK] if attacks(p) else (["pushes forward", Look.OK] if trend(p) > 3 else ["holds", Look.OK])
 	var arrows := f.st[s + Front.ARROWS] / 1000
 	var heavy := (f.st[s + Front.BREAKER] + f.st[s + Front.ROCKET]) / 1000
-	if arrows >= 5: return ["falls back slowly", Look.WARM]
+	if arrows >= 5: return ["gives way slowly", Look.WARM]
 	if f.mix_at(p, f.t, 1) >= 40 and heavy < 5: return ["falls back: armour, needs shieldbreakers", Look.DANGER]
 	if f.mix_at(p, f.t, 2) >= 25 and f.st[s + Front.LANTERN] < 1000: return ["falls back: shinobi, needs lanterns", Look.DANGER]
 	return ["falls back: no arrows", Look.DANGER]
@@ -75,6 +120,13 @@ func _draw() -> void:
 		draw_string(font, Vector2(x, 21), Data.PASS_NAME[p], HORIZONTAL_ALIGNMENT_LEFT, -1, 17, Look.TEXT)
 		var why := reason(p)
 		draw_string(font, Vector2(x, 21), why[0], HORIZONTAL_ALIGNMENT_RIGHT, w, 14, why[1])
+		if _convoys > 0:
+			var moved := f.st[o] / 1000 - at_wagon[p]
+			var nx := x + font.get_string_size(Data.PASS_NAME[p], HORIZONTAL_ALIGNMENT_LEFT, -1, 17).x + 10
+			var free_ := x + w - 12 - nx - font.get_string_size(why[0], HORIZONTAL_ALIGNMENT_LEFT, -1, 14).x
+			var mt := "%+d since the wagons" % moved
+			if font.get_string_size(mt, HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x > free_: mt = "%+d" % moved
+			draw_string(font, Vector2(nx, 21), mt, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Look.MUTED if moved == 0 else Look.OK if moved > 0 else Look.WARM)
 		# the line, with castles at 1000, 2000, 4000 and 5000
 		var y := 38.0
 		var a := x + 10
@@ -127,8 +179,13 @@ func _draw() -> void:
 			var d := s.dock[p * Front.GOODS + g] + s.way[p * Front.GOODS + g]
 			var nx := 27 + font.get_string_size(str(n), HORIZONTAL_ALIGNMENT_LEFT, -1, 15).x
 			if d > 0 and nx + font.get_string_size("+%d" % d, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x < cw - 3: draw_string(font, Vector2(cx + nx, 91), "+%d" % d, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Look.GOLD)
-			draw_rect(Rect2(cx, 103, cw - 10, 5), Color(Look.BG2, 0.9)); draw_rect(Rect2(cx, 103, (cw - 10) * n / float(Front.CAP[g]), 5), c)
+			draw_rect(Rect2(cx, 101, cw - 10, 5), Color(Look.BG2, 0.9)); draw_rect(Rect2(cx, 101, (cw - 10) * n / float(Front.CAP[g]), 5), c)
+			if EAGER.has(g):                               # the mark from which on the pass attacks
+				var mx: float = cx + (cw - 10) * EAGER[g] / float(Front.CAP[g])
+				draw_rect(Rect2(mx - 2, 98, 4, 11), Look.INK); draw_rect(Rect2(mx - 1, 99, 2, 9), Look.OK if n > EAGER[g] else Look.TEXT)
 			cx += cw
+		var tip := advice(p)
+		draw_string(font, Vector2(x, 125), tip[0], HORIZONTAL_ALIGNMENT_LEFT, -1, 13, tip[1])
 
 static func clock(s: int) -> String: return "%d:%02d" % [s / 60, s % 60]
 
@@ -153,5 +210,5 @@ func _get_tooltip(at: Vector2) -> String:
 			t += "\n%s: %d of %d" % [Data.ITEM_NAME[Front.ITEM_OF[g]], n, Front.CAP[g]]
 			if g != Front.LANTERN and per_minute(p, g) > 0.05: t += ", uses %.1f a minute, lasts %s" % [per_minute(p, g), "%.0f min" % minutes_left(p, g) if minutes_left(p, g) < 100 else "long"]
 			t += ", %d on the dock" % sim().dock[p * Front.GOODS + g]
-		return t + "\n\nA depot more than half full of arrows and a quarter full of kits attacks by itself."
+		return t + "\n\nThe pass attacks by itself while its depot holds more than 200 arrows and 30 repair kits (the marks on the bars).\nThe line falls back when arrows run out. At the left end he stands in the valley and the war is lost, at the right end stands his fortress.\nNumbers of the line are paces."
 	return ""

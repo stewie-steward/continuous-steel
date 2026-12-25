@@ -4,7 +4,7 @@ const Data := preload("res://rules/data.gd")
 const Front := preload("res://rules/front.gd")
 const Sim := preload("res://rules/sim.gd")
 const Route := preload("res://rules/route.gd")
-const CODE := "CST1."
+const CODE := "CST2."
 
 # A stroke is what a hand does: [type, x, y, direction, option] puts a building down,
 # [0, x0, y0, x1, y1, down first] drags a belt.
@@ -81,7 +81,8 @@ static func make(kind: String, strength := 100) -> Sim:    # the prepared valley
 
 # ---------- replay code: the start and every order, as text ----------
 
-static func code(s: Sim, kind: String) -> String:
+static func code(s: Sim, kind: String) -> String:          # "" = this valley began under older rules
+	if s.log_.size() > 0 and s.log_[0][1].op == "old": return ""
 	var raw := var_to_bytes([s.seed_, kind, s.tick, s.log_])
 	var head := PackedByteArray(); head.resize(4); head.encode_u32(0, raw.size())
 	return CODE + Marshalls.raw_to_base64(head + raw.compress(FileAccess.COMPRESSION_DEFLATE))

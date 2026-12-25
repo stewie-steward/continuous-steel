@@ -124,9 +124,14 @@ func pause_menu() -> void:
 	_add(v, "Settings", settings_page.bind(true))
 	_add(v, "Keys", keys_page)
 	_add(v, "Try other numbers (F1)", func() -> void: resume(); game.hud.toggle("tune"))
-	_add(v, "Copy the replay code", func() -> void: DisplayServer.clipboard_set(Plan.code(game.sim, game.start)); game.hud.toast("The code of this game is in the clipboard"); resume(), "Every order of this game as text")
+	_add(v, "Copy the replay code", func() -> void: resume(); _copy_code(), "Every order of this game as text")
 	_add(v, "Start again", func() -> void: start(game.start))
 	_add(v, "Back to the menu", main_menu)
+
+func _copy_code() -> void:
+	var c := Plan.code(game.sim, game.start)
+	if c != "": DisplayServer.clipboard_set(c)
+	game.hud.toast("The code of this game is in the clipboard" if c != "" else "This valley began in an older version of the game: it has no replay code", Look.TEXT if c != "" else Look.WARM)
 
 func resume() -> void:
 	if menu: menu.queue_free(); menu = null
@@ -233,7 +238,7 @@ func end_screen() -> void:
 	if not best.is_empty(): _text(v, "The convoy that changed most, %s, %s: %s" % [Data.PASS_NAME[best.p], Strip.clock(best.t), Hud.letter_text(best)], 16, Look.GOLD)
 	_add(v, "Start again", start.bind(game.start if game.start != "loaded" else "new"))
 	if saves().size() > 0: _add(v, "Load", load_page.bind(false))
-	_add(v, "Copy the replay code", func() -> void: DisplayServer.clipboard_set(Plan.code(s, game.start)))
+	_add(v, "Copy the replay code", _copy_code)
 	_add(v, "Back to the menu", main_menu)
 
 func _lack(s: Sim, p: int) -> String:

@@ -183,6 +183,24 @@ func crossing() -> void:
 	for i in 900: s._put(from, 700, Data.COPPER_ORE); s.step()
 	var out: Array = [s.cnt[at(s, 46, 40)], s.cnt[at(s, 45, 39)], s.cnt[at(s, 45, 41)]]
 	say( out.min() > 10 and s.check() == "", "a splitter feeds all three belts %s" % str(out))
+	s = Sim.new(1)                                         # goods that come in turn: every branch gets its share of each kind
+	s.act({"op": "build", "l": line_(40, 40, 5, 1) + [Data.SPLITTER, 45, 40, 1, 0] + line_(46, 40, 2, 1) + line_(45, 39, 2, 0) + line_(45, 41, 2, 2)})
+	from = at(s, 40, 40)
+	var got := {}
+	var turn := 0
+	for i in 6000:
+		if s._put(from, 700, [Data.ARROWS, Data.KIT, Data.LENS][turn % 3]): turn += 1
+		s.step()
+		for q in 3:
+			var l := at(s, [46, 45, 45][q], [40, 39, 41][q])
+			var k := s._take(l, 60, -1)
+			if k > 0: got[q * 100 + k] = got.get(q * 100 + k, 0) + 1
+	var shares: Array = []
+	for q in 3:
+		for k in [Data.ARROWS, Data.KIT, Data.LENS]: shares.append(got.get(q * 100 + k, 0))
+	say(shares.min() > 20 and shares.max() - shares.min() <= 3 and s.check() == "", "goods in turn: each branch gets the same of each kind %s" % str(shares))
+	s = Sim.new(1)
+	s.act({"op": "build", "l": line_(40, 40, 5, 1) + [Data.SPLITTER, 45, 40, 1, 0] + line_(46, 40, 5, 1) + line_(45, 39, 5, 0) + line_(45, 41, 5, 2)})
 	s.act({"op": "set", "x": 45, "y": 40, "v": 10 + Data.IRON_SAND})
 	s.act({"op": "remove", "r": [46, 40, 50, 40]}); s.act({"op": "build", "l": line_(46, 40, 5, 1)})
 	s.act({"op": "remove", "r": [44, 41, 46, 49]}); s.act({"op": "build", "l": line_(45, 41, 5, 2)})

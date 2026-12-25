@@ -29,7 +29,10 @@ var step_max := 0.0
 
 var tool := 0                                              # building in hand
 var mode := ""                                             # "", "remove", "copy", "cut", "paste"
-var dir := 1
+var dirs := {}                                             # every building keeps its own direction
+var dir: int:
+	get: return dirs.get(tool, 1)
+	set(v): dirs[tool] = v
 var wheel_dir := 0                                         # water wheels stand upright unless turned
 var opt := {Data.KILN: Data.CHARCOAL, Data.TATARA: Data.COPPER_BAR, Data.WORKSHOP: Data.LENS, Data.CHARGE: Data.CELL, Data.HALL: Data.KIT}
 var clip: Array = []                                       # type, x, y, direction, option, counted from the middle
@@ -45,6 +48,7 @@ var moved := false                                         # for the hints
 var grab := Vector2.ZERO
 var ghost: Array = []
 var ghost_bad: Array = []
+var ghost_warn: Array = []                                 # can be built, but would not work: yellow
 var ghost_why := ""
 var fresh := Vector2i(-1, -1)                              # just built here: no ghost until the pointer moves on
 var _ghost_key := ""
@@ -149,7 +153,7 @@ func _make_ghost() -> void:
 	var key := str([tool, mode, dir, wheel_dir, tile, from, flip, pen, button, sim.belt_version, clip.size(), opt.get(tool, 0), sim.stock[Data.JEWEL_STEEL]])
 	if key == _ghost_key: return
 	_ghost_key = key
-	ghost = []; ghost_bad = []; ghost_why = ""
+	ghost = []; ghost_bad = []; ghost_warn = []; ghost_why = ""
 	if tile == fresh and button == 0: return
 	fresh = Vector2i(-1, -1)
 	if mode == "paste":
@@ -183,6 +187,32 @@ func _make_ghost() -> void:
 			if steel > sim.stock[Data.JEWEL_STEEL]: why = "Not enough jewel steel in the storehouse"
 		ghost_bad.append(why != "" and why != "same")
 		if why != "" and why != "same": ghost_why = why
+		var idle := arm_idle(ghost[i + 1], ghost[i + 2], ghost[i + 3]) if ghost[i] == Data.ARM and tool == Data.ARM and why == "" else ""
+		ghost_warn.append(idle != "")
+		if idle != "" and ghost_why == "": ghost_why = idle
+
+func arm_idle(x: int, y: int, d: int) -> String:           # why an arm would carry nothing here, "" = it works
+	var end := [0, 0]                                      # what stands at the ring and at the arrow
+	for i in 2:
+		var q := i * 2 - 1
+		var ex := x + Data.DX[d] * q
+		var ey := y + Data.DY[d] * q
+		var id := sim.occ[ey * Sim.W + ex] if sim.inside(ex, ey) else 0
+		var type := sim.e_type[id] if id > 0 else 0
+		var name_: String = "the ring (takes)" if i == 0 else "the arrow (puts)"
+		if type == 0: return "Nothing at %s of the arm yet. R turns it" % name_
+		if type == Data.SPLITTER or type == Data.TUNNEL_IN or type == Data.TUNNEL_OUT: return "An arm cannot reach into a %s, move it to an open belt" % ("splitter" if type == Data.SPLITTER else "tunnel")
+		if type == Data.ARM: return "Arms do not hand over to each other"
+		if i == 0 and type in [Data.DOCK, Data.WHEEL, Data.REACTOR, Data.ACADEMY] or i == 1 and type in [Data.RIG, Data.GROVE, Data.WHEEL]: return "%s: nothing to %s. R turns the arm" % [Data.BUILD[type][0], "take here" if i == 0 else "put in here"]
+		end[i] = id
+	var from_ := sim.e_type[end[0]]
+	var to := sim.e_type[end[1]]
+	if from_ >= Data.RIG and from_ <= Data.HALL and to >= Data.KILN and to <= Data.HALL and sim.e_opt[end[0]] > 0 and sim.e_opt[end[1]] > 0:
+		var ing: Array = Data.RECIPES[sim.e_opt[end[1]]][3]
+		for i in range(0, ing.size(), 2):
+			if ing[i] == sim.e_opt[end[0]]: return ""
+		return "%s is not needed there" % Data.ITEM_NAME[sim.e_opt[end[0]]]
+	return ""
 
 func _unhandled_input(e: InputEvent) -> void:
 	if main.busy(): return
@@ -229,6 +259,8 @@ func _release(e: InputEventMouseButton) -> void:
 		else:
 			dir = ghost[ghost.size() - 2] if ghost.size() > 0 else dir
 			act({"op": "build", "l": ghost}); from = Vector2i(-1, -1)
+	elif tool == Data.TUNNEL_IN and (tile == from or ghost_bad.has(true)):         # never half a tunnel
+		hud.toast("Drag from the entrance to the exit, up to 5 tiles away" if tile == from else ghost_why, Look.WARM); main.sound.play("no"); from = Vector2i(-1, -1)
 	elif tool > 0:
 		var r := act({"op": "build", "l": ghost}); from = Vector2i(-1, -1)
 		if r.n > 0: fresh = tile
@@ -358,9 +390,10 @@ func _draw_over() -> void:
 		var bad: bool = ghost_bad[i / 5]
 		var type: int = ghost[i]
 		var o: int = sim.ore_at(type, ghost[i + 1], ghost[i + 2]) if type == Data.RIG or type == Data.GROVE else (ghost[i + 4] if type != Data.ARM else 0)
+		var warn: bool = ghost_warn[i / 5]
 		map.picture(over, type, ghost[i + 1], ghost[i + 2], ghost[i + 3], o, Color(1, 0.45, 0.45, 0.75) if bad else Color(1, 1, 1, 0.82))
 		var s := Data.size_of(type, ghost[i + 3])
-		over.draw_rect(Rect2(ghost[i + 1] * T, ghost[i + 2] * T, s.x * T, s.y * T), Color(Look.DANGER if bad else Look.OK, 0.8), false, 1.5 / zoom)
+		over.draw_rect(Rect2(ghost[i + 1] * T, ghost[i + 2] * T, s.x * T, s.y * T), Color(Look.DANGER if bad else Look.GOLD if warn else Look.OK, 0.9), false, (3.0 if warn else 1.5) / zoom)
 		if type == Data.ARM: _draw_reach(ghost[i + 1], ghost[i + 2], ghost[i + 3])
 
 func _draw_reach(x: int, y: int, d: int) -> void:          # where an arm takes and where it puts
@@ -371,6 +404,29 @@ func _draw_reach(x: int, y: int, d: int) -> void:          # where an arm takes 
 	var side := Vector2(-v.y, v.x) * T * 0.24
 	over.draw_colored_polygon(PackedVector2Array([p - v * T * 0.2 - side, p - v * T * 0.2 + side, p + v * T * 0.3]), Color(Look.OK, 0.95))
 	over.draw_line((a - v * 0.75) * T, p - v * T * 0.2, Color(Look.OK, 0.7), 2.5 / zoom, true)
+
+func blocked(p: int) -> int:                               # the item that lies at the end of the belt at a dock and is not taken, 0 = none
+	for i in sim.arm.size():
+		if sim.a_dk[i] != Sim.TO_DOCK or sim.a_dst[i] != p or sim.a_sk[i] != Sim.TO_BELT or sim.e_opt[sim.arm[i]] > 0: continue
+		for q in 2:
+			var l := (sim.a_src[i] & ~1) + q
+			if sim.cnt[l] == 0 or sim.l_link[l] != 0: continue
+			var x := l * Sim.CAP + sim.head[l]
+			if sim.gap[x] < 120 and sim.kind[x] > 0 and ((sim.dock_mask[p] >> sim.kind[x]) & 1) == 0: return sim.kind[x]
+	return 0
+
+func study_waits() -> String:                              # why the chosen study stands still
+	if sim.tech < 0: return ""
+	var n := 0
+	var need := 0
+	for id in sim.mach:
+		if sim.e_type[id] != Data.ACADEMY: continue
+		n += 1
+		if sim.e_state[id] == Sim.NO_POWER: need = -1
+		elif sim.e_state[id] != Sim.WAITS: return ""
+		elif need == 0: need = missing(id)
+	if n == 0: return "needs an academy (G)"
+	return "the academy has no power" if need < 0 else "waits for %ss" % Data.ITEM_NAME[need].to_lower() if need > 0 else ""
 
 func missing(id: int) -> int:                              # the first ingredient a machine lacks
 	var type := sim.e_type[id]

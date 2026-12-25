@@ -284,3 +284,76 @@ func _speed() -> void:                                     # how long a step of 
 		var t := Time.get_ticks_usec(); s.step(); t = Time.get_ticks_usec() - t
 		all += t; most = maxi(most, t)
 	print("SPEED mean %.2f ms, most %.2f ms, HASH60 %d" % [all / 5400000.0, most / 1000.0, s.state_hash()])
+
+func _points() -> void:                                    # small things that once went wrong for a player
+	main.start("new"); await _frames(20)
+	var g: Node = main.game
+	var s: Sim = g.sim
+	var hud: Node = g.hud
+	# every building keeps its own direction
+	await view(40, 36, 1.0)
+	await key(KEY_2); await key(KEY_R); await key(KEY_R); var d: int = g.dir
+	await key(KEY_1); await drag(screen(30, 30), screen(38, 30)); await key(KEY_3); var rig: int = g.dir
+	await key(KEY_2)
+	must(d == 3 and rig == 1 and g.dir == 3, "arm, belt and rig keep their own directions (%d %d %d)" % [d, rig, g.dir])
+	# arms that would carry nothing
+	await key(KEY_R); await key(KEY_R)                      # to the right
+	await move(screen(39, 34)); await shot("p-arm-nothing")
+	must(g.ghost_warn == [true] and g.ghost_bad == [false] and g.ghost_why.begins_with("Nothing at the ring"), "an arm at nothing is yellow: " + g.ghost_why)
+	s.act({"op": "build", "l": [Data.TUNNEL_IN, 38, 36, 1, 0, Data.TUNNEL_OUT, 42, 36, 1, 0, Data.TATARA, 40, 33, 0, Data.COPPER_BAR]})
+	await move(screen(37, 36)); must(g.ghost_warn == [true] and g.ghost_why.contains("ring"), "and says which end: " + g.ghost_why)
+	s.act({"op": "build", "l": [Data.BELT, 36, 36, 1, 0]}); await move(screen(37, 35)); await move(screen(37, 36)); await shot("p-arm-tunnel")
+	must(g.ghost_warn == [true] and g.ghost_why.contains("tunnel"), "an arm at a tunnel mouth is yellow: " + g.ghost_why)
+	s.act({"op": "build", "l": [Data.BELT, 38, 34, 1, 0]}); await move(screen(39, 35)); await move(screen(39, 34))
+	must(g.ghost_warn == [false] and g.ghost_why == "", "an arm from a belt into a furnace is green " + g.ghost_why)
+	# half a tunnel
+	await key(KEY_F); var n: int = s.undo_list.size()
+	await click(screen(30, 40)); must(s.undo_list.size() == n and at_tile(30, 40) == 0, "a click with the tunnel builds no half tunnel")
+	await drag(screen(30, 40), screen(34, 40)); must(at_tile(30, 40) > 0 and at_tile(34, 40) > 0 and at_tile(32, 40) == 0, "a drag builds both ends")
+	# the text over the bar: its buttons stay, the ground under it is free
+	await key(KEY_8); await _frames(3)
+	var b0: Array = _recipe_places()
+	for b: Button in hud._tip.find_children("*", "Button", true, false):
+		if not b.disabled: await click(b.get_global_transform_with_canvas() * (b.size / 2)); await _frames(3); break
+	must(b0.size() > 1 and _recipe_places() == b0, "%d recipe buttons stay where they are" % b0.size())
+	await choose(Data.ARROWS); await _frames(3); must(_recipe_places() == b0 and g.opt[Data.CHARGE] == Data.ARROWS, "also after the next choice"); await shot("p-tip")
+	await key(KEY_1); await _frames(3)
+	var r: Rect2 = hud._tip.get_global_transform_with_canvas() * Rect2(Vector2.ZERO, hud._tip.size)
+	var a := Vector2(r.position.x + 12, r.get_center().y)
+	var t0 := Vector2i((g.to_world(a) / Map.T).floor()); n = s.undo_list.size()
+	await drag(a, a - Vector2(0, 120)); must(s.undo_list.size() == n + 1 and at_tile(t0.x, t0.y) > 0, "a belt can begin under the text over the bar")
+	await key(KEY_ESCAPE)
+	# step four of the guide
+	hud.step = 3; hud._update_hint(); must(hud.step == 3, "step 4 waits for ore on a belt")
+	s.act({"op": "build", "l": [Data.RIG, 12, 32, 1, 0, Data.BELT, 15, 33, 1, 0, Data.BELT, 16, 33, 1, 0]}); await run(8); hud._update_hint()
+	must(hud.step > 3, "and goes on as soon as ore lies on it")
+	hud.step = 12; hud._update_hint(); await shot("p-last-word")
+	must(hud._hint.visible and hud._hint_text.text.contains("The guide ends here") and hud._hint_text.text.contains("200 arrows"), "the guide ends with the rule of the attack")
+	await button("Got it"); must(not hud._hint.visible, "and goes away")
+	# a dock that is blocked
+	s.act({"op": "build", "l": [Data.BELT, 60, 7, 1, 0, Data.BELT, 61, 7, 1, 0, Data.BELT, 62, 7, 1, 0, Data.ARM, 62, 6, 0, 0]})
+	var l := s.occ[7 * Sim.W + 62]
+	for i in 200:
+		for p in s.pc:
+			if s.pc_cell[p * 12] & 0xFFFF == 7 * Sim.W + 60: s._put(p * 2, 60, Data.LENS); s._put(p * 2 + 1, 60, Data.LENS)
+		s.step()
+	hud._update_warnings(); await _frames(3)
+	must(l > 0 and g.blocked(1) == Data.LENS and hud.describe(at_tile(63, 5), true).contains("blocks"), "a blocked dock says so: " + hud.describe(at_tile(63, 5), true).replace("\n", " "))
+	await shot("p-dock")
+	# the bar at every size of the texts
+	for z in [0.8, 1.0, 1.4]:
+		main.size_ = z; await _frames(4)
+		var e: Rect2 = hud._bar.get_global_transform_with_canvas() * Rect2(Vector2.ZERO, hud._bar.size)
+		must(Rect2(Vector2.ZERO, g._screen()).encloses(e), "text size %d%%: the whole bar is on the screen" % (z * 100))
+	await shot("p-big"); main.size_ = 1.0
+	# a study without an academy
+	main.start("60"); await _frames(20); g = main.game; s = g.sim
+	for t: String in Data.TECH_ORDER:
+		if s.can_research(t) == "" and Data.TECH[t][3] == 0: s.act({"op": "research", "id": t}); break
+	await wait(1.0); must(s.tech >= 0 and g.study_waits() != "", "a study that stands still says why: " + g.study_waits())
+	await key(KEY_T); await _frames(6); await shot("p-study")
+
+func _recipe_places() -> Array:
+	var l: Array = []
+	for b: Button in main.game.hud._tip.find_children("*", "Button", true, false): l.append((b.get_global_transform_with_canvas() * Vector2.ZERO).round())
+	return l

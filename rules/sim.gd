@@ -7,7 +7,7 @@ extends RefCounted
 const Data := preload("res://rules/data.gd")
 const Front := preload("res://rules/front.gd")
 
-const FORMAT := 1
+const FORMAT := 2
 const W := 128
 const H := 80
 const N := W * H
@@ -721,17 +721,23 @@ func _belts() -> void:
 func _split(id: int, side: int, k: int) -> bool:           # 0 even, 1 straight on first, above 10: this item straight on, the rest to the sides
 	var mode := e_opt[id]
 	var o := id * 4
+	var at := (k % 12) * 2                                 # whose turn it is, kept for each kind of goods, so that every branch gets its share of each
+	var last := ((e_left[id] if k < 12 else e_in[o + 3]) >> at) & 3
 	if mode == 0:
 		for i in 3:
-			var q := (e_left[id] + 1 + i) % 3
-			if _out(o, q, side, k): e_left[id] = q; return true
+			var q := (last + 1 + i) % 3
+			if _out(o, q, side, k): _turn(id, k, at, q); return true
 		return false
 	if mode == 1:
 		if _out(o, 0, side, k): return true
 	elif k == mode - 10: return _out(o, 0, side, k)
-	var first := 1 + (e_left[id] & 1)
-	if _out(o, first, side, k) or _out(o, 3 - first, side, k): e_left[id] ^= 1; return true
+	var first := 1 + (last & 1)
+	if _out(o, first, side, k) or _out(o, 3 - first, side, k): _turn(id, k, at, first & 1); return true
 	return false
+
+func _turn(id: int, k: int, at: int, q: int) -> void:
+	if k < 12: e_left[id] = (e_left[id] & ~(3 << at)) | (q << at)
+	else: e_in[id * 4 + 3] = (e_in[id * 4 + 3] & ~(3 << at)) | (q << at)
 
 func _out(o: int, q: int, side: int, k: int) -> bool:
 	var p := e_in[o + q]
@@ -1046,12 +1052,13 @@ func load_from(bytes: PackedByteArray) -> String:          # "" = fine
 	if sum.finish() != bytes.slice(12, 28): return "The save is damaged"
 	var d: Variant = bytes_to_var(packed.decompress(bytes.decode_u32(8), FileAccess.COMPRESSION_DEFLATE))
 	if not d is Dictionary or not d.has("format"): return "The save is damaged"
-	if d.format != FORMAT: return "This save comes from another version"
+	if d.format != FORMAT and d.format != 1: return "This save comes from another version"
 	for n in STATE:
 		if not d.has(n): return "The save is damaged"
 	for n in STATE: set(n, d[n])
 	for n: String in d.front: front.set(n, d.front[n])
 	ghosts.assign(d.ghosts); letters.assign(d.letters); undo_list = d.undo; redo_list = d.redo; log_ = d.log
+	if d.format == 1: log_ = [[0, {"op": "old"}]]         # played under older rules: the valley goes on, but its orders no longer lead to it
 	events.clear(); belt_version += 1
 	return ""
 
