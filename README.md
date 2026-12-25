@@ -1,0 +1,30 @@
+# Continuous Steel
+
+A factory game about supplying a war: you never command a soldier, you decide what they hold in their hands.
+
+**Play in the browser:** https://stewie-steward.github.io/continuous-steel/ (test version, needs a keyboard and a mouse)
+
+You own the forges behind three mountain passes. Every three minutes the wagons take what lies in the docks at the top of the map. Without arrows and repair kits the passes fall back; if the enemy reaches the end of one line, the war is lost. Letters from the front tell you exactly what your deliveries changed.
+
+- **New valley:** empty, hints lead to the first full wagon.
+- **Minute 30:** a small factory that sends too little to hold the line.
+- **Minute 60:** two factories, shieldbreakers and rockets, and an enemy who changes what he sends.
+
+| | |
+|---|---|
+| Left mouse | drag the ground: move the map; click a machine: look into it |
+| Wheel | zoom to the pointer |
+| 1 | belt: drag from start to end, the corner comes by itself (R flips it) |
+| 2, E, F | arm, splitter, tunnel |
+| 3 4 5 6 7 8 9 0 | rig, harvester, kiln, tatara, workshop, charge works, assembly hall, water wheel |
+| G, H | academy, reactor (after research) |
+| R, Q | turn, pick what is under the pointer |
+| X, or drag with the right button | remove, everything is paid back |
+| Ctrl+C, Ctrl+X, Ctrl+V, Ctrl+Z, Ctrl+Y | copy, cut, paste, undo, redo |
+| V, T, P, L | what does it wait for, research, numbers, letters |
+| Space, +, - | pause, faster, slower |
+
+## Build
+Open the folder with Godot 4.8 (standard edition). Rules are in `rules/`, everything you see is in `view/`, tests are in `test/`.
+
+Made with Godot Engine; licences of the engine and its parts: `THIRD-PARTY.txt`.
