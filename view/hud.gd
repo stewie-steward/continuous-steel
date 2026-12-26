@@ -47,7 +47,7 @@ var _hint: PanelContainer
 var _hint_text: Label
 var _hint_head: Label
 var _warn: VBoxContainer
-var _bar: HBoxContainer
+var _bar: BoxContainer
 var _bar_buttons := {}
 var _tip: PanelContainer
 var _info: PanelContainer
@@ -63,6 +63,30 @@ var _study_t := 0
 var _view_button: Button
 var _castle_said := {}
 var _last_letter := -1000
+var _state: PanelContainer
+var _replay_say: Label
+var _explain: PanelContainer
+var _hint_wanted := false
+var _folded := false                                       # for fingers: the guide is a small button until it is wanted
+var _chip: Button
+var _hide: Button
+var _recipes := false                                      # the box over the bar shows recipes
+
+const TOUCH_WORDS: Array = [["WASD or drag the ground, the wheel zooms", "drag the ground with a finger, two fingers zoom"], ["Press 0 and put", "Take the water wheel from the bar and put"],
+	["press 3 and put an ore rig", "take the ore rig and put it"], ["Press 1 and drag", "Take the belt and drag"], ["P shows what you make, V what your machines wait for, T new weapons.", "Numbers shows what you make, Waits what your machines wait for, Research new weapons."],
+	["T shows what", "Research shows what"], ["Choose what with T.", "Choose what with Research."], ["Click it later", "Tap it later"], ["Or click: every click fixes a corner, right click ends.", "Or tap corner by corner, DONE ends."],
+	["(R flips it)", "(TURN flips it)"], ["R turns it", "TURN turns it"], ["The academy (G)", "The academy"], [" (6)", ""], [" (2)", ""], [" (7)", ""], [" (8)", ""], [" (4)", ""], [" (9)", ""], [" (E)", ""], [" (G)", ""], [" (T)", ""]]
+
+func fold() -> void: _folded = true                        # a finger on the ground: the guide has been read
+
+func words(text: String) -> String:                        # the same sentence for fingers instead of keys
+	if fingers():
+		for a: Array in TOUCH_WORDS: text = text.replace(a[0], a[1])
+	return text
+
+func replaying() -> bool: return not game.replay.is_empty()
+
+func fingers() -> bool: return game.main.touch_on
 
 func setup(g: Node) -> void:
 	game = g
@@ -71,7 +95,7 @@ func setup(g: Node) -> void:
 	strip = Strip.new(); strip.game = game; strip.mouse_filter = Control.MOUSE_FILTER_STOP; strip.tooltip_text = " "
 	root.add_child(strip)
 	_left = VBoxContainer.new(); _left.mouse_filter = Control.MOUSE_FILTER_IGNORE; root.add_child(_left)
-	_left.add_child(_make_state())
+	_state = _make_state(); _left.add_child(_state)
 	_hint = PanelContainer.new(); _hint.add_theme_stylebox_override("panel", Look.box(Color(Look.PANEL, 0.95), Look.GOLD, 10, 1, 12))
 	var v := VBoxContainer.new(); _hint.add_child(v)
 	_hint_head = Look.label("", 14, Look.GOLD); v.add_child(_hint_head)
@@ -79,7 +103,9 @@ func setup(g: Node) -> void:
 	var h := HBoxContainer.new(); v.add_child(h)
 	_skip = Look.button("Skip", func() -> void: step += 1; _update_hint()); h.add_child(_skip)
 	_no_hints = Look.button("No hints", func() -> void: hints_on = false; _update_hint()); h.add_child(_no_hints)
+	_hide = Look.button("Hide", func() -> void: _folded = true); h.add_child(_hide)
 	_left.add_child(_hint)
+	_chip = Look.button("", func() -> void: game._drop_tool(); _folded = false); _chip.visible = false; root.add_child(_chip)
 	_warn = VBoxContainer.new(); _warn.mouse_filter = Control.MOUSE_FILTER_IGNORE; _left.add_child(_warn)
 	_make_bar()
 	_info = PanelContainer.new(); _info.mouse_filter = Control.MOUSE_FILTER_IGNORE; root.add_child(_info)
@@ -87,7 +113,52 @@ func setup(g: Node) -> void:
 	_toasts = VBoxContainer.new(); _toasts.mouse_filter = Control.MOUSE_FILTER_IGNORE; _toasts.alignment = BoxContainer.ALIGNMENT_END; root.add_child(_toasts)
 	_times = Look.label("", 14, Look.MUTED); _times.visible = false; _times.add_theme_stylebox_override("normal", Look.box(Color(Look.BG2, 0.85), Color(Look.LINE, 0.4), 4, 1, 6)); root.add_child(_times)
 	if game.start != "new": step = _steps().size() + int(game.start == "loaded")          # only the last word: what the war is about
-	time_changed(); tool_changed(); _update_hint(); _layout()
+	hints_on = game.main.hints and not replaying()
+	_place_parts(); time_changed(); tool_changed(); _update_hint(); _fit(); _layout()
+
+func rebuild() -> void:                                    # fingers came or keys came back: other sizes
+	for n: String in _windows.keys(): _windows[n].queue_free()
+	_windows.clear()
+	root.remove_child(_bar); _bar.queue_free(); root.remove_child(_tip); _tip.queue_free()
+	_left.remove_child(_state); _state.queue_free(); _bar_buttons.clear(); _speed.clear()
+	_state = _make_state(); _left.add_child(_state); _left.move_child(_state, 0)
+	_make_bar()
+	_warn.set_meta("text", "")
+	_place_parts(); time_changed(); tool_changed(); _update_state(); _update_warnings(); _update_hint(); _fit(); _layout()
+
+func _place_parts() -> void:                               # for fingers the hint and the warnings leave the column, the bar needs its room
+	var to: Control = root if fingers() else _left
+	for c: Control in [_hint, _warn]:
+		if c.get_parent() != to:
+			c.get_parent().remove_child(c); to.add_child(c)
+	root.move_child(_bar, -1); root.move_child(_tip, -1)
+
+func relayout() -> void: _layout()
+
+func freeze() -> void:                                     # the demo scene: no guide, no notes
+	hints_on = false; _update_hint(); _toasts.visible = false; _info.visible = false
+	strip.sample(); _update_state(); _update_warnings()    # there from the first picture on, not only after the next look
+	var glass := Control.new(); glass.size = Vector2(16000, 9000); add_child(glass)         # no button lights up under a resting pointer
+
+func _fit() -> void:                                       # large enough for fingers
+	if not fingers(): return
+	for n: Node in [_hint, _warn]: _thick(n)
+
+func _thick(c: Node) -> void:
+	if not fingers(): return
+	for b in c.find_children("*", "BaseButton", true, false):
+		b.custom_minimum_size = b.custom_minimum_size.max(Vector2(56, 56))
+		b.mouse_filter = Control.MOUSE_FILTER_PASS         # a drag over it still scrolls the window
+	for s in c.find_children("*", "HSlider", true, false): s.custom_minimum_size.y = 56
+
+func explain(text: String) -> void:                        # what a mouse reads by resting on something
+	if _explain: _explain.queue_free(); _explain = null; return
+	if text.strip_edges() == "": return
+	var p := PanelContainer.new(); _explain = p; root.add_child(p)
+	p.add_theme_stylebox_override("panel", Look.box(Color(Look.BG2, 0.97), Look.LINE, 8, 1, 12))
+	var l := Look.label(text + "\n\nTap to close.", 15); l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART; l.custom_minimum_size = Vector2(620, 0); p.add_child(l)
+	p.gui_input.connect(func(e: InputEvent) -> void:
+		if e is InputEventMouseButton and e.pressed: p.queue_free(); _explain = null)
 
 func reset() -> void:                                      # another valley was loaded
 	strip.reset(); picked_changed(); _update_hint(); _castle_said.clear(); _last_letter = -1000
@@ -100,78 +171,139 @@ func over_ui() -> bool:
 
 # ---------- layout ----------
 
-func _make_state() -> Control:
+func _make_state() -> PanelContainer:
 	var p := PanelContainer.new()
 	var v := VBoxContainer.new(); p.add_child(v)
 	var h := HBoxContainer.new(); h.add_theme_constant_override("separation", 4); v.add_child(h)
-	for i in 4:
-		var b := Look.button(["II", "1x", "2x", "4x"][i], _time_button.bind(i), "Pause (Space)" if i == 0 else "Speed (+ and -)")
-		b.toggle_mode = true; b.custom_minimum_size = Vector2(42, 32); h.add_child(b); _speed.append(b)
+	for i in (5 if replaying() else 4):
+		var b := Look.button(["II", "1x", "2x", "4x", "16x"][i], _time_button.bind(i), "Pause (Space)" if i == 0 else "Speed (+ and -)")
+		b.toggle_mode = true; b.custom_minimum_size = Vector2(56, 56) if fingers() else Vector2(42, 32); h.add_child(b); _speed.append(b)
 	_clock = Look.label("0:00", 17); _clock.size_flags_horizontal = Control.SIZE_EXPAND_FILL; _clock.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT; h.add_child(_clock)
+	if replaying():
+		var r := HBoxContainer.new(); v.add_child(r)
+		_replay_say = Look.label("", 17, Look.WARM); _replay_say.size_flags_horizontal = Control.SIZE_EXPAND_FILL; r.add_child(_replay_say)
+		var leave := Look.button("Leave", func() -> void: game.main.show_main(), "Back to the main menu (Esc)")
+		leave.custom_minimum_size = Vector2(70, 56 if fingers() else 32); r.add_child(leave)
 	_wagon = Look.label("", 15, Look.GOLD); v.add_child(_wagon)
 	_steel = Look.label("", 15); v.add_child(_steel)
 	_power = Look.label("", 15); v.add_child(_power)
 	_goal = Look.label("", 15, Look.OK); _goal.mouse_filter = Control.MOUSE_FILTER_PASS; _goal.tooltip_text = "You win when two of his three fortresses fall, at the right ends of the lines above.\nYou lose when he comes down one pass into the valley, at the left end."; v.add_child(_goal)
+	_goal.gui_input.connect(func(e: InputEvent) -> void:
+		if fingers() and e is InputEventMouseButton and e.pressed: explain(_goal.tooltip_text))
 	return p
 
 func _time_button(i: int) -> void:
 	if i == 0: game.set_paused(not game.paused)
-	else: game.set_speed(1 << (i - 1))
+	else: game.set_speed([1, 2, 4, 16][i - 1])
 
 func _tool_button(t: int) -> void:
 	if game.tool == t: game._drop_tool()
 	else: game.take(t)
 
 func _make_bar() -> void:
+	var touch := fingers()
 	_tip = PanelContainer.new(); _tip.mouse_filter = Control.MOUSE_FILTER_IGNORE; root.add_child(_tip)         # only its buttons take clicks, the ground under it stays free
-	_bar = HBoxContainer.new(); _bar.add_theme_constant_override("separation", 5); _bar.mouse_filter = Control.MOUSE_FILTER_IGNORE; root.add_child(_bar)
+	_bar = BoxContainer.new(); _bar.vertical = touch; _bar.add_theme_constant_override("separation", 5); _bar.mouse_filter = Control.MOUSE_FILTER_IGNORE; root.add_child(_bar)
+	var actions: BoxContainer = _bar                       # for fingers: two rows, the actions above the buildings
+	var builds: BoxContainer = _bar
+	if touch:
+		for i in 2:
+			var row := HBoxContainer.new(); row.add_theme_constant_override("separation", 5); row.mouse_filter = Control.MOUSE_FILTER_IGNORE; row.alignment = BoxContainer.ALIGNMENT_CENTER; _bar.add_child(row)
+			if i == 0: actions = row
+			else: builds = row
+	var side := 56 if touch else 62
 	for a: Array in BAR:
 		var b := Look.button("", _tool_button.bind(a[0]))
 		b.icon = game.main.atlas.icon(32 + a[0]); b.expand_icon = true; b.toggle_mode = true
-		b.custom_minimum_size = Vector2(62, 62); b.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		var k := Look.label(a[1], 13, Look.GOLD); k.position = Vector2(6, 1); k.add_theme_color_override("font_outline_color", Look.INK); k.add_theme_constant_override("outline_size", 5); b.add_child(k)
+		b.custom_minimum_size = Vector2(side, side); b.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		if not touch:
+			var k := Look.label(a[1], 13, Look.GOLD); k.position = Vector2(6, 1); k.add_theme_color_override("font_outline_color", Look.INK); k.add_theme_constant_override("outline_size", 5); b.add_child(k)
 		b.tooltip_text = "%s (%s)%s\n%s" % [Data.BUILD[a[0]][0], a[1], "" if Data.BUILD[a[0]][4] == 0 else ", %d jewel steel" % Data.BUILD[a[0]][4], ABOUT[a[0]]]
-		_bar.add_child(b); _bar_buttons[a[0]] = b
-	var gap := Control.new(); gap.custom_minimum_size = Vector2(8, 0); gap.mouse_filter = Control.MOUSE_FILTER_IGNORE; _bar.add_child(gap)
-	for a: Array in [["Remove", "X", func() -> void: game.set_mode("remove"), "Remove: right mouse button, drag for an area"],
-			["Copy", "Ctrl C", func() -> void: game.set_mode("copy"), "Copy an area, then click to put it down. C brings the last copy back"],
-			["Undo", "Ctrl Z", func() -> void: game.act({"op": "undo"}, "remove"), "Undo, 200 steps. Ctrl Y goes forward again"],
-			["Waits", "V", func() -> void: game.wait_view = not game.wait_view; tool_changed(), "What does it wait for? One colour per state, and the missing thing"],
-			["Research", "T", func() -> void: toggle("research"), "What the academy studies"],
-			["Numbers", "P", func() -> void: toggle("stats"), "Made and used per item"],
-			["Letters", "L", func() -> void: toggle("letters"), "Letters from the passes"],
-			["Menu", "Esc", func() -> void: game.main.pause_menu(), "Pause, save, settings"]]:
+		builds.add_child(b); _bar_buttons[a[0]] = b
+		if replaying(): b.visible = false
+	if not touch:
+		var gap := Control.new(); gap.custom_minimum_size = Vector2(8, 0); gap.mouse_filter = Control.MOUSE_FILTER_IGNORE; _bar.add_child(gap)
+	var list: Array = [["Remove", "X", func() -> void: game.set_mode("remove"), "Remove: right mouse button, drag for an area", false],
+			["Copy", "Ctrl C", func() -> void: game.set_mode("copy"), "Copy an area, then click to put it down. C brings the last copy back", false],
+			["Undo", "Ctrl Z", func() -> void: game.act({"op": "undo"}, "remove"), "Undo, 200 steps. Ctrl Y goes forward again", false],
+			["Waits", "V", func() -> void: game.wait_view = not game.wait_view; tool_changed(), "What does it wait for? One colour per state, and the missing thing", true],
+			["Research", "T", func() -> void: toggle("research"), "What the academy studies", true],
+			["Numbers", "P", func() -> void: toggle("stats"), "Made and used per item", true],
+			["Letters", "L", func() -> void: toggle("letters"), "Letters from the passes", true],
+			["Menu", "Esc", func() -> void: game.main.pause_menu(), "Pause, save, settings", false]]
+	if touch:
+		list = [["Turn", "R", func() -> void: game._turn(); game._ghost_key = "", "Turn", false], ["Done", "Esc", func() -> void: game.done(), "Put the tool away or close a window", true]] + list
+		list.insert(4, ["Cut", "Ctrl X", func() -> void: game.set_mode("cut"), "Cut an area", false])
+		list.insert(5, ["Paste", "C", func() -> void:
+			if game.clip.size() > 0: game.set_mode("paste"), "Put the last copy down", false])
+		list.insert(7, ["Redo", "Ctrl Y", func() -> void: game.act({"op": "redo"}), "Redo", false])
+	for a: Array in list:
 		var b := Look.button(a[0], a[2], "%s (%s)" % [a[3], a[1]])
-		b.add_theme_font_size_override("font_size", 13); b.custom_minimum_size = Vector2(0, 62)
-		_bar.add_child(b)
+		b.add_theme_font_size_override("font_size", Look.fs(13)); b.custom_minimum_size = Vector2(56 if touch else 0, side)
+		actions.add_child(b)
 		if a[0] == "Waits": b.toggle_mode = true; _view_button = b
+		if replaying() and (not a[4] or a[0] == "Done"): b.visible = false
 
 func _layout() -> void:
 	var s: float = game.main.ui_scale()
 	root.scale = Vector2(s, s); root.size = game._screen() / s
 	var w := root.size.x
 	var h := root.size.y
-	_left.position = Vector2(12, 12); _left.size = Vector2(264, 0)
-	strip.position = Vector2(288, 12); strip.size = Vector2(w - 300, Strip.TALL)
+	var touch := fingers()
+	_left.size = Vector2(264, 0)
+	if touch:                                              # the passes over the whole width, the rest below them
+		strip.position = Vector2(8, 8); strip.size = Vector2(w - 16, Strip.TALL)
+		_left.position = Vector2(8, Strip.TALL + 16)
+		var beside := 8 + _state.size.x + 8
+		var free := _windows.is_empty() and _pick == null
+		_hint_text.custom_minimum_size.x = w - beside - 36
+		_hint.visible = _hint.visible and free and game.tool == 0 and game.mode == ""
+		_hint.reset_size(); _hint.position = Vector2(beside, Strip.TALL + 16)
+		_chip.visible = _hint_wanted and not _hint.visible and free
+		_chip.text = "Guide %d of %d" % [mini(step + 1, _steps().size()), _steps().size()]
+		_chip.reset_size(); _chip.size.y = 56; _chip.position = Vector2(beside, Strip.TALL + 16)
+		_warn.reset_size(); _warn.position = Vector2(w - _warn.size.x - 8, Strip.TALL + 16 + (_hint.size.y + 6 if _hint.visible else 0.0))
+	else:
+		_chip.visible = false
+		_left.position = Vector2(12, 12)
+		strip.position = Vector2(288, 12); strip.size = Vector2(w - 300, Strip.TALL)
+		_hint_text.custom_minimum_size.x = 236
 	_bar.reset_size()
 	var k := minf(1.0, (w - 16) / _bar.size.x)             # large texts: the bar shrinks until all of it fits
-	_bar.scale = Vector2(k, k); _bar.position = Vector2((w - _bar.size.x * k) / 2, h - 12 - 62 * k)
-	_tip.reset_size(); _tip.position = Vector2((w - _tip.size.x) / 2, _bar.position.y - 10 - _tip.size.y)
-	_info.reset_size(); _info.position = Vector2(w - _info.size.x - 12, h - 88 - _info.size.y)
-	_toasts.size = Vector2(900, 200); _toasts.position = Vector2((w - 900) / 2, h - 300 - (_tip.size.y if _tip.visible else 0.0))
-	_times.position = Vector2(290, Strip.TALL + 16)
-	if _pick: _pick.reset_size(); _pick.position = Vector2(w - _pick.size.x - 12, Strip.TALL + 24)
+	_bar.scale = Vector2(k, k); _bar.position = Vector2((w - _bar.size.x * k) / 2, h - (6 if touch else 12) - _bar.size.y * k)
+	_tip.reset_size(); _tip.position = Vector2(w - _tip.size.x - 8 if touch else (w - _tip.size.x) / 2, _bar.position.y - 10 - _tip.size.y)
+	_info.reset_size(); _info.position = Vector2(w - _info.size.x - 12, (_warn.position.y + _warn.size.y + 8) if touch else h - 88 - _info.size.y)
+	_toasts.size = Vector2(900, 200); _toasts.position = Vector2((w - 900) / 2, maxf(Strip.TALL, _bar.position.y - 220 - (_tip.size.y if _tip.visible else 0.0)))
+	_times.position = Vector2(8, _bar.position.y - 30) if touch else Vector2(290, Strip.TALL + 16)
+	var top := 8.0 if touch else Strip.TALL + 20.0         # for fingers a window may cover the passes, never the bar with DONE
+	var room := Vector2(w - 24, (_bar.position.y - 6 - top) if touch else h - top - 8)
+	if _pick: _scroll_to(_pick, room); _pick.position = Vector2(w - _pick.size.x - 12, top + 4)
 	for n: String in _windows:
 		var c: Control = _windows[n]
-		c.reset_size(); c.position = ((root.size - c.size) / 2).round() if n != "tune" else Vector2(w - c.size.x - 12, Strip.TALL + 24)
-		c.position.y = maxf(c.position.y, Strip.TALL + 20)
+		_scroll_to(c, room); c.position = ((root.size - c.size) / 2).round() if n != "tune" else Vector2(w - c.size.x - 12, top + 4)
+		if touch: c.position.y = top
+		c.position.y = maxf(c.position.y, top)
+	if _explain: _explain.reset_size(); _explain.position = ((root.size - _explain.size) / 2).round().max(Vector2(8, 8))
 	for l in _letters:
 		l.reset_size()
 		var r := strip.column(l.get_meta("p"))
 		l.position = strip.position + Vector2(r.get_center().x - l.size.x / 2, Strip.TALL + 8)
 		l.position.x = clampf(l.position.x, 12, w - l.size.x - 12)
 
+func _scroll_to(p: Control, room: Vector2) -> void:        # a window larger than the screen scrolls
+	var box: ScrollContainer = p.get_child(0)
+	var inner: Control = box.get_child(0)
+	box.custom_minimum_size = inner.get_combined_minimum_size().min(room - Vector2(32, 32))
+	p.reset_size()
+
+func _boxed(p: Control) -> VBoxContainer:
+	var box := ScrollContainer.new(); p.add_child(box)
+	var v := VBoxContainer.new(); v.size_flags_horizontal = Control.SIZE_EXPAND_FILL; box.add_child(v)
+	return v
+
 func _process(d: float) -> void:
+	_hide.visible = fingers()
+	_hint.visible = _hint_wanted and not (fingers() and _folded)
 	_layout()
 	_tick += d; _slow += d
 	if _tick > 0.12:
@@ -193,6 +325,7 @@ func _update_state() -> void:
 	_power.text = "Power %d of %d kW%s" % [s.demand, s.supply, "" if s.power >= 1000 else ": all at %d%%" % (s.power / 10)]
 	_power.add_theme_color_override("font_color", Look.DANGER if s.power < 1000 else Look.TEXT)
 	_goal.text = "To win: 2 fortresses, taken %d" % s.front.fallen()
+	if replaying(): _replay_say.text = "REPLAY %s of %s" % [Strip.clock(s.tick / 30), Strip.clock(game.replay[2] / 30)]
 	for t: int in _bar_buttons: _bar_buttons[t].modulate.a = 1.0 if s.has_tech(Data.BUILD[t][5]) else 0.35
 	if _times.visible:
 		var items := 0
@@ -200,7 +333,7 @@ func _update_state() -> void:
 		_times.text = "%d pictures a second, one step %.2f ms (most %.2f), %d items on belts, %d machines, %d arms, %d pieces of belt" % [Engine.get_frames_per_second(), game.step_ms, game.step_max, items, s.mach.size(), s.arm.size(), s.pc]
 
 func time_changed() -> void:
-	for i in 4: _speed[i].set_pressed_no_signal(game.paused if i == 0 else (not game.paused and game.speed == 1 << (i - 1)))
+	for i in _speed.size(): _speed[i].set_pressed_no_signal(game.paused if i == 0 else (not game.paused and game.speed == [1, 2, 4, 16][i - 1]))
 
 # ---------- tools and selection ----------
 
@@ -232,22 +365,29 @@ func tool_changed() -> void:
 	_view_button.set_pressed_no_signal(game.wait_view)
 	_clear(_tip)
 	_tip.visible = game.tool > 0 or game.mode != ""
+	_recipes = game.tool >= Data.KILN and game.tool <= Data.HALL
+	if game.tool > 0 or game.mode != "": _folded = true
 	picked_changed()
 	if not _tip.visible: return
 	var v := VBoxContainer.new(); v.mouse_filter = Control.MOUSE_FILTER_IGNORE; _tip.add_child(v)
 	if game.mode != "":
-		v.add_child(Look.label({"remove": "Remove: click or drag an area. The price comes back in full.", "copy": "Copy: drag an area.", "cut": "Cut: drag an area.", "paste": "Click to build the copy. R turns it, right click ends."}[game.mode], 15))
+		v.add_child(Look.label(words({"remove": "Remove: click or drag an area. The price comes back in full.", "copy": "Copy: drag an area.", "cut": "Cut: drag an area.", "paste": "Tap to build the copy. TURN turns it, DONE ends." if fingers() else "Click to build the copy. R turns it, right click ends."}[game.mode]), 15))
 		return
 	var t: int = game.tool
 	v.add_child(Look.label(Data.BUILD[t][0] + ("" if Data.BUILD[t][4] == 0 else "   %d jewel steel" % Data.BUILD[t][4]) + ("" if Data.BUILD[t][3] <= 0 else "   %d kW" % Data.BUILD[t][3]), 16, Look.ACCENT))
-	v.add_child(Look.label(ABOUT[t], 14, Look.MUTED))
+	if fingers():
+		var more := Look.button("What is it?", func() -> void: explain(Data.BUILD[t][0] + "\n" + words(ABOUT[t])))
+		more.custom_minimum_size = Vector2(150, 56); more.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN; v.add_child(more)
+	else: v.add_child(Look.label(ABOUT[t], 14, Look.MUTED))
 	if t >= Data.KILN and t <= Data.HALL:
 		v.custom_minimum_size.x = 640                      # the same for every recipe, so that the buttons stay where they are
 		v.add_child(_grid(Data.products_of(t), game.opt[t], func(k: int) -> void: game.opt[t] = k; game.main.sound.play("click"); tool_changed()))
 		v.add_child(Look.label(recipe_text(game.opt[t]).replace("\n", ": "), 14))
+		_thick(_tip)
 	elif t == Data.BELT and game.sim.has_tech("belt2"):
 		var c := CheckBox.new(); c.text = "Swift belt, 1 jewel steel a tile"; c.button_pressed = fast_belts; c.focus_mode = Control.FOCUS_NONE
 		c.toggled.connect(func(on: bool) -> void: fast_belts = on; game._ghost_key = ""); v.add_child(c)
+		_thick(_tip)
 
 func picked_changed() -> void:
 	if _pick: _pick.queue_free(); _pick = null
@@ -259,7 +399,7 @@ func picked_changed() -> void:
 	var x := s.e_x[id]
 	var y := s.e_y[id]
 	_pick = PanelContainer.new(); root.add_child(_pick)
-	var v := VBoxContainer.new(); _pick.add_child(v)
+	var v := _boxed(_pick)
 	var h := HBoxContainer.new(); v.add_child(h)
 	var name_ := Look.label(Data.BUILD[type][0] if type != Data.DOCK else "Dock of " + Data.PASS_NAME[s.e_opt[id]], 18, Look.ACCENT); name_.size_flags_horizontal = Control.SIZE_EXPAND_FILL; h.add_child(name_)
 	h.add_child(Look.button("x", func() -> void: game.picked = 0; picked_changed()))
@@ -275,9 +415,10 @@ func picked_changed() -> void:
 			var b := Look.button(a[0], set_.bind(a[1])); b.toggle_mode = true; b.set_pressed_no_signal(s.e_opt[id] == a[1]); m.add_child(b)
 		v.add_child(Look.label("Or: only this goes straight on, the rest to the sides", 14, Look.MUTED))
 		v.add_child(_grid(range(1, Data.ITEMS), s.e_opt[id] - 10, func(k: int) -> void: set_.call(k + 10)))
-	elif type == Data.ACADEMY: v.add_child(Look.button("Choose research (T)", toggle.bind("research")))
-	if type != Data.STORE and type != Data.DOCK:
+	elif type == Data.ACADEMY: v.add_child(Look.button(words("Choose research (T)"), toggle.bind("research")))
+	if type != Data.STORE and type != Data.DOCK and not replaying():
 		v.add_child(Look.button("Remove", func() -> void: game.act({"op": "remove", "r": [x, y, x, y]}, "remove"); game.picked = 0; picked_changed()))
+	_thick(_pick)
 	_pick_live = func() -> void:
 		if game.sim.occ[y * Sim.W + x] != id or game.sim.e_type[id] != type:
 			game.picked = 0; picked_changed(); return
@@ -322,7 +463,7 @@ func describe(id: int, long: bool) -> String:
 func _update_info() -> void:
 	var s: Sim = game.sim
 	var t := ""
-	if not over_ui() and s.inside(game.tile.x, game.tile.y):
+	if not over_ui() and not game.frozen and s.inside(game.tile.x, game.tile.y):
 		var c: int = game.tile.y * Sim.W + game.tile.x
 		if game.ghost_why != "" and game.ghost.size() > 0: t = game.ghost_why
 		elif s.occ[c] > 0: t = describe(s.occ[c], false)
@@ -404,6 +545,7 @@ func _letter(l: Dictionary) -> void:
 
 func _update_warnings() -> void:
 	var s: Sim = game.sim
+	if replaying() or game.frozen and fingers(): return
 	var list: Array = []                                   # text, tile, colour
 	var none := 0
 	var full := 0
@@ -434,9 +576,12 @@ func _update_warnings() -> void:
 	_warn.set_meta("text", text)
 	_clear(_warn)
 	for a: Array in list:
-		var b := Look.button(a[0] + "  >", _go_there.bind(a), "Click to choose a study" if a[1] == Vector2.ZERO else "Click to go there")
+		var b := Look.button(words(a[0]) + "  >", _go_there.bind(a), "Click to choose a study" if a[1] == Vector2.ZERO else "Click to go there")
+		b.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART; b.custom_minimum_size.x = 264
 		b.add_theme_font_size_override("font_size", 14); b.add_theme_color_override("font_color", a[2]); b.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		_warn.add_child(b)
+		if fingers() and _warn.get_child_count() >= 2: break
+	_thick(_warn)
 
 func _go_there(a: Array) -> void:                          # shows the place, and marks the machine with its window open
 	if a[1] == Vector2.ZERO: toggle("research"); return
@@ -482,15 +627,15 @@ func _steps() -> Array:                                    # text, done?, where 
 func _update_hint() -> void:
 	var l := _steps()
 	while step < l.size() and l[step][1]: step += 1
-	var on := hints_on and step <= l.size()
-	_hint.visible = on
+	var on := hints_on and step <= l.size() and not replaying()
+	_hint_wanted = on                                      # _process shows or hides it, or a folded guide would flash
 	if on and step == l.size():
 		_hint_head.text = "From here on it is your war"
-		_hint_text.text = "A pass attacks by itself while its depot holds more than 200 arrows and 30 repair kits: the marks on the bars above. Without arrows it falls back. Two of his fortresses taken: you win. One pass lost: he stands in the valley.\nP shows what you make, V what your machines wait for, T new weapons. The guide ends here."
+		_hint_text.text = words("A pass attacks by itself while its depot holds more than 200 arrows and 30 repair kits: the marks on the bars above. Without arrows it falls back. Two of his fortresses taken: you win. One pass lost: he stands in the valley.\nP shows what you make, V what your machines wait for, T new weapons. The guide ends here.")
 	elif on:
 		var head := "Step %d of %d" % [step + 1, l.size()]
-		if _hint_head.text != "" and _hint_head.text != head: game.main.sound.play("arrive")
-		_hint_head.text = head; _hint_text.text = l[step][0]
+		if _hint_head.text != "" and _hint_head.text != head: game.main.sound.play("arrive"); _folded = false
+		_hint_head.text = head; _hint_text.text = words(l[step][0])
 	_skip.text = "Got it" if step == l.size() else "Skip"; _no_hints.visible = step < l.size()
 
 func hint_place() -> Rect2:
@@ -514,7 +659,7 @@ func toggle(n: String) -> void:
 		if _windows.has(o) and n != "tune": _windows[o].queue_free(); _windows.erase(o)
 	var p := PanelContainer.new(); root.add_child(p); _windows[n] = p
 	p.add_theme_stylebox_override("panel", Look.box(Color(Look.BG1, 0.97), Look.LINE, 12, 1, 14))
-	var v := VBoxContainer.new(); p.add_child(v)
+	var v := _boxed(p)
 	var h := HBoxContainer.new(); v.add_child(h)
 	var t := Look.label({"research": "Research", "stats": "Made and used", "letters": "Letters from the passes", "tune": "Try other numbers"}[n], 20, Look.ACCENT); t.size_flags_horizontal = Control.SIZE_EXPAND_FILL; h.add_child(t)
 	h.add_child(Look.button("x", toggle.bind(n)))
@@ -523,13 +668,14 @@ func toggle(n: String) -> void:
 		"stats": _stats(p, v)
 		"letters": _letter_list(v)
 		"tune": _tune(v)
+	_thick(p); _layout()
 
 func _picture(k: int, size: float) -> TextureRect:
 	var i := TextureRect.new(); i.texture = game.main.atlas.icon(k); i.expand_mode = TextureRect.EXPAND_IGNORE_SIZE; i.custom_minimum_size = Vector2(size, size); i.tooltip_text = Data.ITEM_NAME[k]
 	return i
 
 func _research(p: Control, v: VBoxContainer) -> void:
-	v.add_child(Look.label("The academy (G) studies scrolls. Assembly halls (9) make them.", 14, Look.MUTED))
+	v.add_child(Look.label(words("The academy (G) studies scrolls. Assembly halls (9) make them."), 14, Look.MUTED))
 	var g := GridContainer.new(); g.columns = 4; g.add_theme_constant_override("h_separation", 16); v.add_child(g)
 	var rows: Array = []
 	var live := func() -> void:
@@ -546,7 +692,7 @@ func _research(p: Control, v: VBoxContainer) -> void:
 				r[1].text = "%d of %d%s" % [s.tech_n[i], all, ", studying" if wait == "" else ", " + wait]
 				r[1].add_theme_color_override("font_disabled_color", Look.OK if wait == "" else Look.WARM)
 			elif t[3] > 0: r[1].text = "Buy"
-			else: r[1].text = "Study" if s.tech_n[i] == 0 else "Go on: %d of %d" % [s.tech_n[i], all]
+			else: r[1].text = "Study" if s.tech_n[i] == 0 else "Continue: %d of %d" % [s.tech_n[i], all]
 	for id: String in Data.TECH_ORDER:
 		var t: Array = Data.TECH[id]
 		g.add_child(Look.label(t[0], 16)); g.add_child(Look.label(t[5], 14, Look.MUTED))

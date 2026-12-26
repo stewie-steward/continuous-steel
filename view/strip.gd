@@ -97,6 +97,10 @@ func reason(p: int) -> Array:                              # one short sentence 
 	if f.mix_at(p, f.t, 2) >= 25 and f.st[s + Front.LANTERN] < 1000: return ["falls back: shinobi, needs lanterns", Look.DANGER]
 	return ["falls back: no arrows", Look.DANGER]
 
+func _gui_input(e: InputEvent) -> void:                  # fingers cannot rest on a pass: a tap shows its depot
+	if game.main.touch_on and not game.frozen and e is InputEventMouseButton and e.pressed and e.button_index == MOUSE_BUTTON_LEFT:
+		game.hud.explain(_get_tooltip(e.position))
+
 func _process(d: float) -> void:
 	_t += d
 	if _t > 0.1: _t = 0.0; queue_redraw()
@@ -117,16 +121,19 @@ func _draw() -> void:
 		draw_style_box(_box, r)
 		var x := r.position.x + 12
 		var w := r.size.x - 24
-		draw_string(font, Vector2(x, 21), Data.PASS_NAME[p], HORIZONTAL_ALIGNMENT_LEFT, -1, 17, Look.TEXT)
+		draw_string(font, Vector2(x, 21), Data.PASS_NAME[p], HORIZONTAL_ALIGNMENT_LEFT, -1, Look.fs(17), Look.TEXT)
 		var why := reason(p)
-		draw_string(font, Vector2(x, 21), why[0], HORIZONTAL_ALIGNMENT_RIGHT, w, 14, why[1])
+		var taken := font.get_string_size(Data.PASS_NAME[p], HORIZONTAL_ALIGNMENT_LEFT, -1, Look.fs(17)).x + 10
+		if font.get_string_size(why[0], HORIZONTAL_ALIGNMENT_LEFT, -1, Look.fs(14)).x > w - taken: why = [why[0].replace("falls back: ", "").replace(", needs", ": needs"), why[1]]     # no room: the reason alone
+		if font.get_string_size(why[0], HORIZONTAL_ALIGNMENT_LEFT, -1, Look.fs(14)).x > w - taken: why = [why[0].get_slice(":", 0), why[1]]
+		draw_string(font, Vector2(x, 21), why[0], HORIZONTAL_ALIGNMENT_RIGHT, w, Look.fs(14), why[1])
 		if _convoys > 0:
 			var moved := f.st[o] / 1000 - at_wagon[p]
-			var nx := x + font.get_string_size(Data.PASS_NAME[p], HORIZONTAL_ALIGNMENT_LEFT, -1, 17).x + 10
-			var free_ := x + w - 12 - nx - font.get_string_size(why[0], HORIZONTAL_ALIGNMENT_LEFT, -1, 14).x
+			var nx := x + font.get_string_size(Data.PASS_NAME[p], HORIZONTAL_ALIGNMENT_LEFT, -1, Look.fs(17)).x + 10
+			var free_ := x + w - 12 - nx - font.get_string_size(why[0], HORIZONTAL_ALIGNMENT_LEFT, -1, Look.fs(14)).x
 			var mt := "%+d since the wagons" % moved
-			if font.get_string_size(mt, HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x > free_: mt = "%+d" % moved
-			draw_string(font, Vector2(nx, 21), mt, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Look.MUTED if moved == 0 else Look.OK if moved > 0 else Look.WARM)
+			if font.get_string_size(mt, HORIZONTAL_ALIGNMENT_LEFT, -1, Look.fs(13)).x > free_: mt = "%+d" % moved
+			if font.get_string_size(mt, HORIZONTAL_ALIGNMENT_LEFT, -1, Look.fs(13)).x <= free_ + 6: draw_string(font, Vector2(nx, 21), mt, HORIZONTAL_ALIGNMENT_LEFT, -1, Look.fs(13), Look.MUTED if moved == 0 else Look.OK if moved > 0 else Look.WARM)
 		# the line, with castles at 1000, 2000, 4000 and 5000
 		var y := 38.0
 		var a := x + 10
@@ -157,12 +164,12 @@ func _draw() -> void:
 		var tx := x
 		for k in 3:
 			var t := "%s %d%%" % [SHORT[k], f.mix_at(p, f.t, k)]
-			draw_string(font, Vector2(tx, 66), t, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, MIX_COLOR[k])
-			tx += font.get_string_size(t, HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x + 10
+			draw_string(font, Vector2(tx, 66), t, HORIZONTAL_ALIGNMENT_LEFT, -1, Look.fs(13), MIX_COLOR[k])
+			tx += font.get_string_size(t, HORIZONTAL_ALIGNMENT_LEFT, -1, Look.fs(13)).x + 10
 		var left := 720 - f.t % 720
 		if left <= 300 and f.t + left >= 2880:
 			var k := _main_change(p, left)
-			if k >= 0: draw_string(font, Vector2(x, 66), "in %s: %s %d%%" % [clock(left), SHORT[k], f.mix_at(p, f.t + left, k)], HORIZONTAL_ALIGNMENT_RIGHT, w, 13, Look.WARM)
+			if k >= 0: draw_string(font, Vector2(x, 66), "in %s: %s %d%%" % [clock(left), SHORT[k], f.mix_at(p, f.t + left, k)], HORIZONTAL_ALIGNMENT_RIGHT, w, Look.fs(13), Look.WARM)
 		# depot
 		var shown: Array[int] = []
 		for g in GOODS:
@@ -175,17 +182,17 @@ func _draw() -> void:
 			var ml := minutes_left(p, g) if g != Front.LANTERN else 999.0
 			var c := Look.DANGER if n < 1 or ml < 2 else (Look.WARM if ml < 5 else Look.OK)
 			draw_texture_rect_region(atlas, Rect2(cx, 74, 23, 23), Map.small_cell(Front.ITEM_OF[g]))
-			draw_string(font, Vector2(cx + 25, 91), str(n), HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Look.TEXT if c == Look.OK else c)
+			draw_string(font, Vector2(cx + 25, 91), str(n), HORIZONTAL_ALIGNMENT_LEFT, -1, Look.fs(15), Look.TEXT if c == Look.OK else c)
 			var d := s.dock[p * Front.GOODS + g] + s.way[p * Front.GOODS + g]
-			var nx := 27 + font.get_string_size(str(n), HORIZONTAL_ALIGNMENT_LEFT, -1, 15).x
-			if d > 0 and nx + font.get_string_size("+%d" % d, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x < cw - 3: draw_string(font, Vector2(cx + nx, 91), "+%d" % d, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Look.GOLD)
+			var nx := 27 + font.get_string_size(str(n), HORIZONTAL_ALIGNMENT_LEFT, -1, Look.fs(15)).x
+			if d > 0 and nx + font.get_string_size("+%d" % d, HORIZONTAL_ALIGNMENT_LEFT, -1, Look.fs(12)).x < cw - 3: draw_string(font, Vector2(cx + nx, 91), "+%d" % d, HORIZONTAL_ALIGNMENT_LEFT, -1, Look.fs(12), Look.GOLD)
 			draw_rect(Rect2(cx, 101, cw - 10, 5), Color(Look.BG2, 0.9)); draw_rect(Rect2(cx, 101, (cw - 10) * n / float(Front.CAP[g]), 5), c)
 			if EAGER.has(g):                               # the mark from which on the pass attacks
 				var mx: float = cx + (cw - 10) * EAGER[g] / float(Front.CAP[g])
 				draw_rect(Rect2(mx - 2, 98, 4, 11), Look.INK); draw_rect(Rect2(mx - 1, 99, 2, 9), Look.OK if n > EAGER[g] else Look.TEXT)
 			cx += cw
 		var tip := advice(p)
-		draw_string(font, Vector2(x, 125), tip[0], HORIZONTAL_ALIGNMENT_LEFT, -1, 13, tip[1])
+		draw_string(font, Vector2(x, 125), tip[0], HORIZONTAL_ALIGNMENT_LEFT, -1, Look.fs(13), tip[1])
 
 static func clock(s: int) -> String: return "%d:%02d" % [s / 60, s % 60]
 

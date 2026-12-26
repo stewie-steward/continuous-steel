@@ -4,7 +4,7 @@ const Data := preload("res://rules/data.gd")
 const Front := preload("res://rules/front.gd")
 const Sim := preload("res://rules/sim.gd")
 const Route := preload("res://rules/route.gd")
-const CODE := "CST2."
+const CODE := Data.CODE
 
 # A stroke is what a hand does: [type, x, y, direction, option] puts a building down,
 # [0, x0, y0, x1, y1, down first] drags a belt.
@@ -81,18 +81,40 @@ static func make(kind: String, strength := 100) -> Sim:    # the prepared valley
 
 # ---------- replay code: the start and every order, as text ----------
 
-static func code(s: Sim, kind: String) -> String:          # "" = this valley began under older rules
+static func code(s: Sim, kind: String, name_ := "") -> String:     # "" = this valley began under older rules
 	if s.log_.size() > 0 and s.log_[0][1].op == "old": return ""
-	var raw := var_to_bytes([s.seed_, kind, s.tick, s.log_])
+	var a: Array = [s.seed_, kind, s.tick, s.log_]
+	if name_ != "": a.append(name_)
+	var raw := var_to_bytes(a)
 	var head := PackedByteArray(); head.resize(4); head.encode_u32(0, raw.size())
 	return CODE + Marshalls.raw_to_base64(head + raw.compress(FileAccess.COMPRESSION_DEFLATE))
 
-static func replay(text: String) -> Sim:                   # null if the text is no code of this game
-	if not text.begins_with(CODE): return null
-	var b := Marshalls.base64_to_raw(text.substr(CODE.length()))
-	if b.size() < 8 or b.decode_u32(0) > 1 << 26: return null
-	var a: Variant = bytes_to_var(b.slice(4).decompress(b.decode_u32(0), FileAccess.COMPRESSION_DEFLATE))
-	if not a is Array or a.size() != 4: return null
+static func read(text: String) -> Array:                   # [seed, kind, steps, orders, name], empty if the text is no code of this game
+	if not text.begins_with(CODE): return []
+	var rest := text.substr(CODE.length())
+	if rest.length() < 12 or rest.length() % 4 != 0 or RegEx.create_from_string("^[A-Za-z0-9+/]+={0,2}$").search(rest) == null: return []
+	var b := Marshalls.base64_to_raw(rest)
+	if b.size() < 10 or b.decode_u32(0) < 8 or b.decode_u32(0) > 1 << 26 or b[4] != 0x78: return []
+	var raw := b.slice(4).decompress(b.decode_u32(0), FileAccess.COMPRESSION_DEFLATE)
+	if raw.size() != b.decode_u32(0): return []
+	var a: Variant = bytes_to_var(raw)
+	if not a is Array or a.size() < 4 or a.size() > 5 or not a[0] is int or not a[1] is String or not a[2] is int or not a[3] is Array or a[2] < 0 or a[2] > 1 << 24: return []
+	for o: Variant in a[3]:
+		if not o is Array or o.size() != 2 or not o[0] is int or not o[1] is Dictionary or not o[1].has("op"): return []
+	return a if a.size() == 5 else a + [""]
+
+# The valley a list of orders started from: a prepared one if its orders stand at the front of the list, else an empty one.
+# Gives back [sim, kind, how many orders are done].
+static func origin(seed_: int, l: Array, steps: int) -> Array:
+	for kind: String in ["60", "30"]:
+		var s := make(kind)
+		var n := s.log_.size()
+		if s.seed_ == seed_ and n > 0 and l.size() >= n and steps >= s.tick and var_to_bytes(l.slice(0, n)) == var_to_bytes(s.log_): return [s, kind, n]
+	return [Sim.new(seed_), "new", 0]
+
+static func replay(text: String) -> Sim:                   # the finished game, null if the text is no code of this game
+	var a := read(text)
+	if a.is_empty(): return null
 	var s := Sim.new(a[0])
 	var n := 0
 	var l: Array = a[3]

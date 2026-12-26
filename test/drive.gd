@@ -40,13 +40,15 @@ func shot(name_: String) -> void:
 func screen(x: float, y: float) -> Vector2:                # middle of a tile on the screen
 	return (Vector2(x + 0.5, y + 0.5) * Map.T - main.game.cam) * main.game.zoom + main.game._screen() / 2
 
+func win(p: Vector2) -> Vector2: return get_viewport().get_final_transform() * p      # events arrive in points of the window
+
 func move(p: Vector2, mask := 0) -> void:
-	var e := InputEventMouseMotion.new(); e.position = p; e.global_position = p; e.relative = p - at; e.button_mask = mask; at = p
+	var e := InputEventMouseMotion.new(); e.position = win(p); e.global_position = e.position; e.relative = win(p) - win(at); e.button_mask = mask; at = p
 	Input.parse_input_event(e); get_viewport().warp_mouse(p)
 	await _frames(2)
 
 func press(down: bool, b := MOUSE_BUTTON_LEFT) -> void:
-	var e := InputEventMouseButton.new(); e.position = at; e.global_position = at; e.button_index = b; e.pressed = down; e.button_mask = (1 << (b - 1)) if down else 0
+	var e := InputEventMouseButton.new(); e.position = win(at); e.global_position = e.position; e.button_index = b; e.pressed = down; e.button_mask = (1 << (b - 1)) if down else 0
 	Input.parse_input_event(e); await _frames(2)
 
 func click(p: Vector2, b := MOUSE_BUTTON_LEFT) -> void:
@@ -66,7 +68,16 @@ func button(text: String) -> void:                         # click a button by i
 	for b: Button in main.find_children("*", "Button", true, false):
 		if b.is_visible_in_tree() and b.text.begins_with(text):
 			await click(b.get_global_transform_with_canvas() * (b.size / 2)); return
+	for r: Control in main.menu.items:
+		if r.is_visible_in_tree() and r.text.begins_with(text) and not r.dead:
+			await click(r.get_global_transform_with_canvas() * (r.size / 2)); await _frames(2); return
 	must(false, "no button " + text)
+
+func begin(kind: int) -> void:                             # PLAY, choose the valley, START
+	await button("PLAY"); await _frames(2)
+	for i in 3:
+		if main.kind_ != kind: await button("VALLEY")
+	await button("START"); await _frames(2)
 
 func run(seconds: float) -> void:                          # the rules run on, much faster than time
 	for i in int(seconds * 30): main.game.sim.step()
@@ -75,12 +86,12 @@ func run(seconds: float) -> void:                          # the rules run on, m
 func at_tile(x: int, y: int) -> int: return main.game.sim.occ[y * Sim.W + x]
 
 func view(x: float, y: float, z: float) -> void:
-	main.game.look_at_tile(x, y); main.game.zoom = z; await _frames(2)
+	main.game.look_at_tile(x, y); main.game.zoom = z / main.px(); await _frames(2)
 
 # ---------- games ----------
 
 func _look() -> void:                                      # pictures only
-	main.main_menu(); await shot("menu")
+	main.show_main(); await shot("menu")
 	main.start("new"); await view(40, 40, 0.8)
 	var s: Sim = main.game.sim
 	main.game.take(Data.RIG); await move(screen(12, 34)); await shot("new")
@@ -154,8 +165,8 @@ func stroke(a: Array) -> void:                             # one stroke of the p
 	else: await click(screen(x, y))
 
 func _first() -> void:                                     # a new valley, played by hand up to the first wagon
-	main.main_menu(); await _frames(3); await shot("1-menu")
-	await button("New valley")
+	main.show_main(); await _frames(3); await shot("1-menu")
+	await begin(0)
 	must(main.game != null, "the menu starts a new valley")
 	if main.game == null: return
 	var g: Node = main.game
@@ -220,9 +231,9 @@ func _one_line(s: Sim) -> bool:                            # every piece but the
 
 func _starts() -> void:                                    # both prepared valleys, from the menu
 	for kind in ["30", "60"]:
-		main.main_menu(); await _frames(3)
+		main.show_main(); await _frames(3)
 		var t := Time.get_ticks_msec()
-		await button("Minute " + kind); await _frames(2)
+		await begin(1 if kind == "30" else 2)
 		must(main.game != null, "the menu starts Minute %s after %d ms" % [kind, Time.get_ticks_msec() - t])
 		if main.game == null: return
 		var s: Sim = main.game.sim
@@ -235,19 +246,19 @@ func _starts() -> void:                                    # both prepared valle
 
 func _around() -> void:                                    # menu, pause, saving, research, sliders, defeat and victory
 	for slot in ["1", "2", "3", "auto"]: DirAccess.remove_absolute(main._path(slot))
-	main.main_menu(); await _frames(3); await button("Settings"); await _frames(3); await shot("a-settings"); await button("Back"); await _frames(3)
-	await button("Minute 60"); await _frames(20)
+	main.show_main(); await _frames(3); await button("SETTINGS"); await _frames(3); await shot("a-settings"); await button("BACK"); await _frames(3)
+	await begin(2); await _frames(20)
 	var s: Sim = main.game.sim
 	await wait(0.6); var t := s.tick
 	must(t > 108000, "the game runs by itself: %d steps in the first moments" % (t - 108000))
 	await key(KEY_ESCAPE); await _frames(3); t = s.tick; await wait(0.5)
-	must(main.menu != null and s.tick == t, "Esc opens the pause and the war stands still"); await shot("a-pause")
-	await button("Keys"); await _frames(3); await shot("a-keys"); await button("Back"); await _frames(3)
+	must(main.menu.page == "pause" and s.tick == t, "Esc opens the pause and the war stands still"); await shot("a-pause")
+	await button("SETTINGS"); await button("CONTROLS"); await _frames(3); await shot("a-keys"); await button("BACK"); await _frames(3)
 	var h := s.state_hash()
-	await button("Save"); await _frames(3); await button("Slot 1"); await _frames(3)
-	must(main.menu == null and main.saves() == ["1"], "saved in slot 1")
+	await button("SAVE"); await _frames(3); await button("SLOT 1"); await _frames(3)
+	must(main.menu.page == "" and main.saves() == ["1"], "saved in slot 1")
 	await run(300)
-	await key(KEY_ESCAPE); await _frames(3); await button("Load"); await _frames(3); await shot("a-load"); await button("Slot 1"); await _frames(1)
+	await key(KEY_ESCAPE); await _frames(3); await button("LOAD"); await _frames(3); await shot("a-load"); await button("SLOT 1"); await _frames(1)
 	must(main.game.sim != s, "loading opens another valley"); s = main.game.sim
 	main.game.paused = true; var steps := s.tick - t
 	var twin := Sim.new(1); twin.load_from(FileAccess.get_file_as_bytes(main._path("1")))
@@ -256,7 +267,7 @@ func _around() -> void:                                    # menu, pause, saving
 	must(twin.state_hash() == s.state_hash(), "and it goes on in the same way (%d steps)" % steps)
 	main.game.paused = false
 	await _frames(3); await key(KEY_T); await _frames(5); await shot("a-research"); await key(KEY_ESCAPE); await _frames(3)
-	must(main.menu == null, "Esc closes the window first")
+	must(main.menu.page == "", "Esc closes the window first")
 	await key(KEY_P); await _frames(5); await shot("a-numbers"); await key(KEY_P)
 	await key(KEY_V); await _frames(8); await view(76, 44, 0.9); await shot("a-waits"); await key(KEY_V)
 	await key(KEY_F1); await _frames(5); await shot("a-sliders"); await key(KEY_F1)
@@ -267,13 +278,13 @@ func _around() -> void:                                    # menu, pause, saving
 		if s.front.lost >= 0: break
 		s.step()
 	main.game._events(); await wait(1.5); await shot("a-lost")
-	must(s.front.lost >= 0 and main.menu != null, "defeat after %d minutes shows the end screen" % (s.tick / 1800))
-	await button("Back to the menu"); await _frames(3); await button("Minute 60"); await _frames(5); s = main.game.sim
+	must(s.front.lost >= 0 and main.menu.page == "end", "defeat after %d minutes shows the end screen" % (s.tick / 1800))
+	await button("MAIN MENU"); await _frames(3); await begin(2); await _frames(5); s = main.game.sim
 	for p in 3: s.front.st[p * Front.SIZE + Front.LINE] = 5995000; s.front.st[p * Front.SIZE + Front.S] = 400000; s.front.st[p * Front.SIZE + Front.S + 1] = 120000; s.front.st[p * Front.SIZE + Front.S + 2] = 60000
 	for i in 300:
 		s.step()
 	main.game._events(); await wait(1.5); await shot("a-won")
-	must(s.won > 0 and main.menu != null, "victory shows the end screen")
+	must(s.won > 0 and main.menu.page == "end", "victory shows the end screen")
 	for slot in ["1", "2", "3", "auto"]: DirAccess.remove_absolute(main._path(slot))
 
 func _speed() -> void:                                     # how long a step of the rules takes at minute 60
@@ -341,11 +352,11 @@ func _points() -> void:                                    # small things that o
 	must(l > 0 and g.blocked(1) == Data.LENS and hud.describe(at_tile(63, 5), true).contains("blocks"), "a blocked dock says so: " + hud.describe(at_tile(63, 5), true).replace("\n", " "))
 	await shot("p-dock")
 	# the bar at every size of the texts
-	for z in [0.8, 1.0, 1.4]:
-		main.size_ = z; await _frames(4)
+	for z in [0, 1, 2]:
+		main.menu.prefs.video.text = z; await _frames(4)
 		var e: Rect2 = hud._bar.get_global_transform_with_canvas() * Rect2(Vector2.ZERO, hud._bar.size)
-		must(Rect2(Vector2.ZERO, g._screen()).encloses(e), "text size %d%%: the whole bar is on the screen" % (z * 100))
-	await shot("p-big"); main.size_ = 1.0
+		must(Rect2(Vector2.ZERO, g._screen()).encloses(e), "text size %d: the whole bar is on the screen" % z)
+	await shot("p-big"); main.menu.prefs.video.text = 0
 	# a study without an academy
 	main.start("60"); await _frames(20); g = main.game; s = g.sim
 	for t: String in Data.TECH_ORDER:
@@ -357,3 +368,193 @@ func _recipe_places() -> Array:
 	var l: Array = []
 	for b: Button in main.game.hud._tip.find_children("*", "Button", true, false): l.append((b.get_global_transform_with_canvas() * Vector2.ZERO).round())
 	return l
+
+# ---------- menu pages, leaderboard, replays ----------
+
+func _page_shot(name_: String) -> void:
+	await _frames(4); await shot(("phone" if main.menu.big() else "desk") + "-" + name_)
+
+func _tour() -> void:                                      # every page of the menu as a picture, and what leads to them
+	for slot in ["1", "2", "3", "auto"]: DirAccess.remove_absolute(main._path(slot))
+	main.show_main(); await _page_shot("01-main")
+	await button("PLAY"); await _page_shot("02-play"); await button("BACK")
+	await button("LEADERBOARD"); await _page_shot("03-board-empty"); await button("BACK")
+	await button("SETTINGS")
+	for t in ["GAME", "CONTROLS", "REPLAY", "GENERAL", "AUDIO", "VIDEO"]:
+		await button(t); await _page_shot("04-settings-" + t.to_lower())
+	await button("GENERAL"); await button("DEVICE INFO"); await _page_shot("05-info"); await button("BACK")
+	await button("DELETE SAVE DATA"); await _page_shot("06-confirm"); await button("BACK"); await button("BACK")
+	# a short game, its code, and watching it
+	await begin(0); await _frames(10)
+	var s: Sim = main.game.sim
+	s.act({"op": "build", "l": [Data.WHEEL, 44, 53, 0, 0, Data.RIG, 12, 32, 1, 0]})
+	for x in range(15, 25): s.act({"op": "build", "l": [Data.BELT, x, 33, 1, 0]})
+	await run(40); await key(KEY_ESCAPE); await _page_shot("07-pause")
+	await button("SAVE"); await _page_shot("08-save"); await button("SLOT 1"); await _frames(3); await key(KEY_ESCAPE)
+	await button("LOAD"); await _page_shot("09-load"); await button("BACK")
+	await button("SETTINGS"); await button("GENERAL"); await _page_shot("10-general-in-game"); await button("BACK")
+	var code := Plan.code(s, "new", "TESTER")
+	var steps := s.tick
+	var hash_ := s.state_hash()
+	await button("MAIN MENU"); await _page_shot("11-main-held")
+	must(main.held and main.game != null, "the main menu keeps the valley")
+	await button("CONTINUE"); must(main.menu.page == "pause" and not main.held, "CONTINUE leads back to it")
+	await button("CONTINUE"); must(main.menu.page == "", "and into the game")
+	must(main._check_code("").has("err") and main._check_code("CSM1.abc").err.contains("COOL SMASH") and main._check_code("CST1.abc").err.contains("OLDER"), "foreign and old codes are named")
+	must(main._check_code(Data.CODE + "AAAA").has("err") and main._check_code(Data.CODE + "!!").has("err") and main._check_code(code.left(code.length() / 2)).has("err"), "broken codes are refused")
+	must(main._check_code(code).get("label", "").begins_with("TESTER: A VALLEY OF 0:"), "a good code: " + str(main._check_code(code)))
+	main._close_game(); main._watch_code(code); await _frames(3)
+	var g: Node = main.game
+	must(g != null and not g.replay.is_empty(), "the code is watched")
+	g.set_speed(32); await wait(0.4); await _page_shot("12-replay")
+	await click(screen(12, 34)); await key(KEY_1); must(g.tool == 0, "a replay takes no orders")
+	for i in 600:
+		if g.ended: break
+		await _frames(2)
+	must(g.ran_out and g.sim.tick == steps and g.sim.state_hash() == hash_, "the replay ends in the same state (%d, %d)" % [g.sim.tick, g.sim.state_hash()])
+	await _page_shot("13-replay-end")
+	await button("MAIN MENU"); must(main.game == null, "and is left")
+	var o := Plan.origin(1, Plan.read(Plan.code(Plan.make("30"), "30"))[3], 54000)
+	must(o[1] == "30" and o[2] > 0, "a code of Minute 30 begins at minute 30, not at the first order")
+	# the end of a war, and its line in the leaderboard
+	await begin(2); await _frames(5); s = main.game.sim
+	var n: int = main.menu.board.list.size()
+	s.act({"op": "tune", "k": "strength", "v": 300})       # not a game to be listed
+	for i in 240 * 1800:
+		if s.front.lost >= 0: break
+		s.step()
+	main.game._events(); await wait(1.0)
+	must(main.menu.board.list.size() == n, "a game with other numbers is not listed")
+	await _page_shot("14-end")
+	await button("MAIN MENU"); await begin(2); await _frames(5); s = main.game.sim
+	for i in 240 * 1800:
+		if s.front.lost >= 0: break
+		s.step()
+	main.game._events(); await wait(1.0)
+	must(main.menu.board.list.size() == n + 1, "a war played to its end is listed: %s" % str(main.menu.board.list.map(func(e: Dictionary) -> int: return int(e.score))))
+	await button("MAIN MENU"); await button("LEADERBOARD"); await _page_shot("15-board")
+	await button("WATCH"); await _frames(5)
+	must(main.game != null and not main.game.replay.is_empty() and main.game.sim.tick >= 108000, "watched from the leaderboard, from minute 60")
+	await key(KEY_ESCAPE); await _frames(3)
+	main.show_sheet(main.show_main); await wait(1.0); await _page_shot("16-sheet")
+	for i in 4:
+		main._sheet._move(700.0); await _page_shot("16-sheet%d" % i)
+	main._sheet.closed.call(); await _frames(3)
+	must(main._sheet == null and main.menu.page == "main", "the asset sheet closes")
+	var seen: Array[PackedByteArray] = []
+	for i in 2:
+		main.demo_scene(); await _frames(30); await RenderingServer.frame_post_draw
+		seen.append(get_viewport().get_texture().get_image().get_data())
+		await shot("demo-scene%d" % i)
+	must(seen[0] == seen[1], "the demo scene is the same picture every time")
+	main._close_game(); main.demo = ""
+	for slot in ["1", "2", "3", "auto"]: DirAccess.remove_absolute(main._path(slot))
+
+# ---------- fingers ----------
+
+func touch(i: int, p: Vector2, down: bool) -> void:
+	var e := InputEventScreenTouch.new(); e.index = i; e.position = win(p); e.pressed = down
+	Input.parse_input_event(e); await _frames(2)
+
+func slide(i: int, a: Vector2, b: Vector2) -> void:
+	var e := InputEventScreenDrag.new(); e.index = i; e.position = win(b); e.relative = win(b) - win(a)
+	Input.parse_input_event(e); await _frames(1)
+
+func tap(p: Vector2) -> void:
+	await touch(0, p, true); await touch(0, p, false); await _frames(2)
+
+func swipe(a: Vector2, b: Vector2) -> void:
+	await touch(0, a, true)
+	var last := a
+	for i in 5:
+		var p := a.lerp(b, (i + 1) / 5.0); await slide(0, last, p); last = p
+	await touch(0, b, false); await _frames(2)
+
+func clear() -> void:                                      # the guide out of the way, like a person would
+	await wait(0.8)
+	main.game.hud._update_hint()                           # a new step opens now, not at its next look in the middle of a gesture
+	await _frames(2)
+	if main.game.hud._hint.visible: await press_on("Hide")
+	await _frames(2)
+
+func press_on(text: String) -> void:                       # a finger on a button or a line of the menu
+	for c: Control in main.menu.items:
+		if c.is_visible_in_tree() and c.text.begins_with(text) and not c.dead:
+			await tap(c.get_global_transform_with_canvas() * (c.size / 2)); return
+	for b: Button in main.find_children("*", "Button", true, false):
+		if b.is_visible_in_tree() and (b.text.begins_with(text) or b.text == "" and b.tooltip_text.begins_with(text)):
+			await tap(b.get_global_transform_with_canvas() * (b.size / 2)); return
+	must(false, "nothing to tap: " + text)
+
+func _sizes(what: String) -> void:                         # every control at least 44 points high and wide
+	var small: Array[String] = []
+	for b: BaseButton in main.find_children("*", "BaseButton", true, false):
+		if not b.is_visible_in_tree(): continue
+		var r: Vector2 = b.get_global_transform_with_canvas().get_scale() * b.size * main.px()
+		if r.x < 43.5 or r.y < 43.5: small.append("%s %.0fx%.0f" % [b.text if b is Button and b.text != "" else b.tooltip_text.get_slice("\n", 0), r.x, r.y])
+	must(small.is_empty(), "%s: controls of 44 points %s" % [what, ", ".join(small)])
+
+func _touch() -> void:                                     # only real touch events, in a window of a phone
+	main.show_main(); await _frames(3)
+	await tap(Vector2(20, 20))
+	must(main.touch_on, "the first touch brings the controls for fingers")
+	main.show_main(); await _frames(3); await shot("touch-01-main")
+	await press_on("PLAY"); await shot("touch-02-play"); await press_on("START"); await _frames(20)
+	must(main.game != null and main.menu.page == "", "a valley is started by touch")
+	if main.game == null: return
+	var g: Node = main.game
+	var s: Sim = g.sim
+	await shot("touch-03-start"); _sizes("start")
+	await press_on("Hide"); await wait(0.3); await shot("touch-03b-folded")
+	must(not g.hud._hint.visible and g.hud._chip.visible, "the guide folds away")
+	var flashes := [0]
+	var watch := func() -> void: if g.hud._hint.visible: flashes[0] += 1
+	g.hud._hint.visibility_changed.connect(watch)
+	await wait(1.5); g.hud._hint.visibility_changed.disconnect(watch)
+	must(flashes[0] == 0, "and does not flash up again")
+	var c: Vector2 = g._screen() / 2
+	var cam: Vector2 = g.cam
+	await swipe(c, c + Vector2(-200, -60))
+	must(g.cam.x > cam.x + 50, "a finger drags the map")
+	await clear()
+	var z: float = g.zoom
+	await touch(0, c - Vector2(80, 0), true); await touch(1, c + Vector2(80, 0), true)
+	await slide(0, c - Vector2(80, 0), c - Vector2(220, 0)); await slide(1, c + Vector2(80, 0), c + Vector2(220, 0))
+	await touch(1, c + Vector2(220, 0), false); await touch(0, c - Vector2(220, 0), false); await _frames(3)
+	must(g.zoom > z * 1.5 and s.undo_list.is_empty(), "two fingers zoom (%.2f to %.2f) and build nothing" % [z, g.zoom])
+	await view(40, 36, 0.62)
+	await press_on("Ore rig"); must(g.tool == Data.RIG, "a building is taken from the bar")
+	await view(13, 33, 0.62); await clear(); await tap(screen(13, 33))
+	must(at_tile(13, 33) > 0, "a tap builds the rig"); await shot("touch-04-rig")
+	await press_on("Belt"); await clear(); await swipe(screen(16, 33), screen(22, 38))
+	must(at_tile(19, 33) > 0 or at_tile(16, 36) > 0, "a drag lays a belt")
+	await view(30, 40, 0.62); await clear()
+	await tap(screen(28, 38)); await tap(screen(34, 38)); await tap(screen(34, 41))
+	must(g.pen and at_tile(31, 38) > 0 and at_tile(34, 40) > 0, "a belt corner by corner")
+	await press_on("Done"); must(not g.pen, "DONE ends it")
+	var n: int = s.undo_list.size()
+	await press_on("Loader arm"); var d: int = g.dir; await press_on("Turn"); must(g.dir == (d + 1) & 3, "TURN turns"); await shot("touch-05-arm"); _sizes("arm in hand")
+	await press_on("Done"); must(g.tool == 0 and s.undo_list.size() == n, "DONE puts the tool away")
+	await press_on("Tatara"); await shot("touch-06-recipes"); _sizes("recipes"); await press_on("Done")
+	await press_on("Undo"); must(s.undo_list.size() < n, "undo")
+	await view(13, 33, 0.9); await clear(); await tap(screen(13, 33)); await _frames(3)
+	must(g.picked > 0, "a tap opens a machine"); await shot("touch-07-machine"); _sizes("machine window")
+	await press_on("x"); must(g.picked == 0, "and it closes")
+	for w in ["Research", "Numbers", "Letters"]:
+		await press_on(w); await _frames(5); await shot("touch-08-" + w.to_lower()); _sizes(w); await press_on("Done")
+		must(g.hud._windows.is_empty(), "%s closes" % w)
+	var col: Rect2 = g.hud.strip.column(1)
+	await clear()
+	await tap(g.hud.strip.get_global_transform_with_canvas() * col.get_center()); await shot("touch-09-pass")
+	must(g.hud._explain != null, "a tap on a pass shows its depot")
+	await tap(g.hud._explain.get_global_transform_with_canvas() * (g.hud._explain.size / 2)); must(g.hud._explain == null, "and it closes")
+	await press_on("Remove"); await clear(); await swipe(screen(10, 31), screen(16, 36)); await press_on("Done")
+	must(at_tile(13, 33) == 0, "an area is removed")
+	await press_on("Menu"); must(main.menu.page == "pause", "the pause menu"); await shot("touch-10-pause")
+	await press_on("SETTINGS"); await press_on("GENERAL"); await shot("touch-11-general")
+	await press_on("TUNING SLIDERS"); await _frames(5); await shot("touch-12-tuning"); _sizes("tuning"); await press_on("Done")
+	await press_on("Menu"); await press_on("SETTINGS"); await press_on("GENERAL"); await press_on("TIMES"); await _frames(3)
+	must(g.hud._times.visible, "the times panel opens by touch"); await shot("touch-13-times")
+	await press_on("Menu"); await press_on("MAIN MENU"); must(main.held, "and the valley is left"); await press_on("CONTINUE"); await press_on("CONTINUE")
+	must(main.menu.page == "" and main.game == g, "and entered again")
+	await key(KEY_SHIFT); must(not main.touch_on, "a key brings the controls for mouse and keys back"); await shot("touch-14-keys")

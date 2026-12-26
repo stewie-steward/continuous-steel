@@ -2,9 +2,11 @@
 
 A factory game about supplying a war: you never command a soldier, you decide what they hold in their hands.
 
-**Play in the browser:** https://stewie-steward.github.io/continuous-steel/ (test version, needs a keyboard and a mouse)
+**Play in the browser:** https://stewie-steward.github.io/continuous-steel/ (test version; keyboard and mouse, or touch)
 
 You own the forges behind three mountain passes. Every three minutes the wagons take what lies in the docks at the top of the map. Without arrows and repair kits the passes fall back; if the enemy reaches the end of one line, the war is lost. Letters from the front tell you exactly what your deliveries changed.
+
+Touch controls are built into the browser version. The menu has a leaderboard and replay codes; `?demo` shows every picture of the game.
 
 - **New valley:** empty, hints lead to the first full wagon.
 - **Minute 30:** a small factory that sends too little to hold the line.

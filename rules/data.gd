@@ -1,6 +1,8 @@
 # All numbers of the valley: items, recipes, buildings, research. Same values as check/tree.json (tested).
 extends RefCounted
 
+const VERSION := "2"               # changes whenever an old replay would end differently
+const CODE := "CST2."              # first letters of the replay codes, goes with VERSION
 const STEPS := 30                     # fixed steps per second
 const TILE := 240                     # belt units per tile
 const SPACING := 60                   # shortest distance between two items on a lane

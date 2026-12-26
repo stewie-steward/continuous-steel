@@ -1,4 +1,4 @@
-# Menu, settings, saves, pause and end. A running valley lives in view/game.gd.
+# The menus, saves, leaderboard and replays. A running valley lives in view/game.gd.
 extends Node
 const Data := preload("res://rules/data.gd")
 const Front := preload("res://rules/front.gd")
@@ -10,23 +10,35 @@ const Sound := preload("res://view/sound.gd")
 const Game := preload("res://view/game.gd")
 const Hud := preload("res://view/hud.gd")
 const Strip := preload("res://view/strip.gd")
-const FOES: Array = [["Calm", 70], ["Normal", 100], ["Hard", 130], ["Fierce", 160]]
+const Assets := preload("res://view/assets.gd")
+const Menu := preload("res://menu/menu.gd")
+const Row := preload("res://menu/row.gd")
+const Style := preload("res://menu/style.gd")
+const Sheet := preload("res://assetsheet/sheet.gd")
+const PICTURE: Texture2D = preload("res://view/menu.webp")
+const FOES: Array = [["CALM", 70], ["NORMAL", 100], ["HARD", 130], ["FIERCE", 160]]
+const KINDS: Array = [["new", "NEW VALLEY"], ["30", "MINUTE 30"], ["60", "MINUTE 60"]]
+const PAGE := Vector2(1920, 1080)
 
 var theme: Theme
 var atlas: Atlas
 var sound: Sound
 var game: Game
-var layer: CanvasLayer
-var root: Control
-var back: TextureRect
-var menu: Control                                          # the open menu page, null while playing
+var menu := Menu.new()                                     # the shared menu of the family (menu/)
+var held := false                                          # a valley waits behind the main menu
 var calm := false
-var volume := 0.7
-var full := false
-var size_ := 1.0
 var foe := 1
+var kind_ := 0                                             # the start chosen on the play page
+var hints := true
 var test := false                                          # true while the game plays itself
+var touch_on := false
+var demo := ""                                             # "sheet" or "scene"
 var args := {}
+var _shade := Control.new()                                # fills the screen around the menu page and swallows clicks
+var _front := CanvasLayer.new()
+var _sheet: Sheet
+var _sheet_list: Assets
+var _forced := false                                       # ?touch
 
 func _ready() -> void:
 	get_window().title = Look.TITLE
@@ -35,146 +47,260 @@ func _ready() -> void:
 		var q: Variant = JavaScriptBridge.eval("location.search.slice(1)", true)
 		if q is String:
 			for a in q.split("&", false): args[a.get_slice("=", 0)] = a.get_slice("=", 1).uri_decode() if a.contains("=") else ""
+	test = args.has("drive")
+	if args.has("demo"): demo = "scene" if args.demo == "scene" else "sheet"
+	_forced = args.has("touch")
+	touch_on = _forced
+	Look.least = 15 if touch_on else 0
 	theme = Look.theme()
 	_read_settings()
-	sound = Sound.new(); add_child(sound); Sound.volume(volume)
+	sound = Sound.new(); add_child(sound)
 	atlas = Atlas.new(); add_child(atlas)
-	layer = CanvasLayer.new(); layer.layer = 5; add_child(layer)
-	root = Control.new(); root.theme = theme; root.mouse_filter = Control.MOUSE_FILTER_IGNORE; layer.add_child(root)
-	back = TextureRect.new(); back.texture = preload("res://view/menu.webp"); back.expand_mode = TextureRect.EXPAND_IGNORE_SIZE; back.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED; back.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	root.add_child(back)
+	_front.layer = 10; add_child(_front)
+	_shade.draw.connect(_draw_shade); _shade.visible = false; _front.add_child(_shade)
+	menu.game = _entries()
+	menu.sound = func(n: String) -> void:
+		if n == "pick": sound.play("click")
+	menu.touch_mode = func() -> bool: return touch_on or (OS.has_feature("web") and DisplayServer.is_touchscreen_available())
+	menu.prefs.keep = not test and demo == ""
+	menu.board.keep = menu.prefs.keep
+	if menu.prefs.keep: menu.prefs.load_all()
+	else: menu.board.file = "user://test-board.json"
+	menu.prefs_changed.connect(_prefs)
+	_front.add_child(menu)
+	if not menu.board.keep: menu.board.list.clear()
+	menu.apply_prefs()
+	get_viewport().size_changed.connect(_place)
+	_place()
 	await atlas.make()
-	if args.has("drive"):
-		test = true
+	if test:
 		var d: Node = load("res://test/drive.gd").new(); d.main = self; add_child(d)
-	else: main_menu()
+	elif demo == "scene": demo_scene()
+	elif demo != "": show_sheet(Callable())
+	else: show_main()
+
+func _prefs() -> void:
+	calm = menu.prefs.video.calm
+	Sound.volume(menu.prefs.volume("sfx"))
+	if game and game.hud: game.hud.relayout()
+
+# ---------- size ----------
+
+func px() -> float:                                        # screen points per point of the game
+	var w := Vector2(get_window().size)
+	var v := get_viewport().get_visible_rect().size
+	var dpr := DisplayServer.screen_get_scale() if OS.has_feature("web") else 1.0
+	return maxf(0.05, minf(w.x / v.x, w.y / v.y) / dpr)
 
 func ui_scale() -> float:
-	var s := Vector2(get_viewport().get_visible_rect().size)
-	return clampf(minf(s.x / 1600.0, s.y / 900.0), 0.62, 2.5) * size_
+	var f := px()
+	var s := clampf(f * 1.2, 0.62, 2.5)
+	if touch_on: s = maxf(s, 0.78)                         # controls of 44 points and more
+	return s / f * menu.prefs.text_scale()
 
-func busy() -> bool: return menu != null
+func _place() -> void:
+	var v := get_viewport().get_visible_rect().size
+	_front.offset = ((v - PAGE) * 0.5).floor()
+	_shade.position = -_front.offset; _shade.size = v
+	_shade.queue_redraw()
+
+func _draw_shade() -> void:                                # only the margins: the page paints itself
+	var o := _front.offset
+	var v := _shade.size
+	var col := Color(Look.BG2, 0.78) if menu.in_match() else Look.BG2
+	if _sheet: col = Look.BG2
+	for r: Rect2 in [Rect2(0, 0, v.x, o.y), Rect2(0, o.y + PAGE.y, v.x, v.y - o.y - PAGE.y), Rect2(0, o.y, o.x, PAGE.y), Rect2(o.x + PAGE.x, o.y, v.x - o.x - PAGE.x, PAGE.y)]:
+		if r.size.x > 0 and r.size.y > 0: _shade.draw_rect(r, col)
+
+func busy() -> bool: return menu.page != "" or _sheet != null or demo == "scene"
 
 func _process(_d: float) -> void:
-	var s := ui_scale()
-	root.scale = Vector2(s, s); root.size = Vector2(get_viewport().get_visible_rect().size) / s
-	back.size = root.size; back.visible = game == null
-	if menu:
-		menu.reset_size()
-		menu.position = Vector2(root.size.x * 0.08, (root.size.y - menu.size.y) / 2) if game == null else (root.size - menu.size) / 2
+	var on := menu.page != "" or _sheet != null
+	if _shade.visible != on or on: _shade.visible = on; _shade.queue_redraw()
 
-func _unhandled_input(e: InputEvent) -> void:
-	if menu and game and e is InputEventKey and e.pressed and e.keycode == KEY_ESCAPE and not game.ended:
-		get_viewport().set_input_as_handled(); resume()
+# ---------- what this game puts into the menu ----------
 
-# ---------- pages ----------
+func _entries() -> Dictionary:
+	return {
+		"title": Array(Look.TITLE.to_upper().split(" ")),
+		"version": Data.VERSION,
+		"art": _art,
+		"in_match": func() -> bool: return game != null and not held,
+		"can_continue": func() -> bool: return held or not saves().is_empty(),
+		"continue": _continue,
+		"play_hint": "Your forges decide the war: keep three passes alive",
+		"play": _play_rows,
+		"pause": _pause_rows,
+		"resume": resume,
+		"restart": _restart,
+		"main_menu": _to_main,
+		"game_rows": _game_rows,
+		"general_rows": _general_rows,
+		"controls": _controls,
+		"check_code": _check_code,
+		"watch": _watch_code,
+		"entry_text": func(e: Dictionary) -> String: return "%s, %s, %s %s" % [str(e.get("kind", "")), str(e.get("diff", "")).to_upper(), "WON IN" if e.get("won", false) else "HELD FOR", Strip.clock(int(e.get("t", 0)))],
+		"empty_board": "NO ENTRY YET. FINISH A VALLEY, WON OR LOST.",
+		"themes": ["FUTURE SAMURAI"],
+		"audio": true,
+		"music": false,
+		"wipe": _wipe,
+	}
 
-func _page(title: String, width := 420.0) -> VBoxContainer:
-	if menu: menu.queue_free()
-	menu = PanelContainer.new(); menu.add_theme_stylebox_override("panel", Look.box(Color(Look.BG1, 0.95), Look.LINE, 16, 1, 22))
-	root.add_child(menu)
-	var v := VBoxContainer.new(); v.custom_minimum_size = Vector2(width, 0); v.add_theme_constant_override("separation", 9); menu.add_child(v)
-	if title != "": v.add_child(Look.label(title, 26, Look.ACCENT))
-	return v
+func _art(ci: CanvasItem, on: String) -> void:
+	if on == "main":
+		var h := 1080.0
+		var w := 910.0
+		var s := Vector2(PICTURE.get_size())
+		var k := maxf(w / s.x, h / s.y)
+		ci.draw_texture_rect_region(PICTURE, Rect2(1010, 0, w, h), Rect2((s - Vector2(w, h) / k) * 0.5, Vector2(w, h) / k))
+		var c := Color("08272f")
+		ci.draw_polygon(PackedVector2Array([Vector2(1009, 0), Vector2(1330, 0), Vector2(1330, 1080), Vector2(1009, 1080)]), PackedColorArray([c, Color(c, 0.0), Color(Look.BG2, 0.0), Color("031015")]))
+	elif on == "end" and game:
+		_draw_end(ci)
 
-func _add(v: Container, text: String, call_: Callable, tip := "") -> Button:
-	var b := Look.button(text, func() -> void: sound.play("click"); call_.call(), tip)
-	b.add_theme_font_size_override("font_size", 18); b.custom_minimum_size = Vector2(0, 42); v.add_child(b)
-	return b
+func show_main(focus := 0) -> void:
+	if not held: _close_game()
+	menu.show_main(focus)
 
-func _text(v: Container, text: String, size := 15, color := Look.MUTED) -> Label:
-	var l := Look.label(text, size, color); l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART; v.add_child(l)
-	return l
-
-func main_menu() -> void:
+func _close_game() -> void:
 	if game: game.queue_free(); game = null
-	var v := _page("", 440)
-	v.add_child(Look.label(Look.TITLE, 44, Look.ACCENT))
-	_text(v, "Your forges decide the war. Build the belts that keep three passes alive.", 17, Look.TEXT)
-	_add(v, "New valley", start.bind("new"), "An empty valley and 400 jewel steel. Hints lead to the first wagon")
-	_add(v, "Minute 30", start.bind("30"), "A small factory already sends arrows and repair kits, but too few to hold the line")
-	_add(v, "Minute 60", start.bind("60"), "Two factories, shieldbreakers and rockets. All passes are supplied, but the enemy grows faster than you")
-	var h := HBoxContainer.new(); v.add_child(h)
-	h.add_child(Look.label("Enemy", 15, Look.MUTED))
-	for i in FOES.size():
-		var b := Look.button(FOES[i][0], func() -> void: foe = i; _write_settings(); sound.play("click"); main_menu(), "He grows at %d %% of the normal speed" % FOES[i][1])
-		b.toggle_mode = true; b.set_pressed_no_signal(i == foe); h.add_child(b)
-	var l := _add(v, "Load", load_page.bind(false)); l.disabled = saves().is_empty()
-	_add(v, "Settings", settings_page.bind(false))
-	if not OS.has_feature("web"): _add(v, "Quit", func() -> void: get_tree().quit())
+	held = false
+
+# leaving a running valley keeps it: CONTINUE leads back
+func _to_main() -> void:
+	if game and not game.ended and game.replay.is_empty():
+		held = true; game.set_held(true)
+		menu.show_main(1)
+	else:
+		_close_game()
+		show_main()
+
+func _continue() -> void:
+	if held:
+		held = false; game.set_held(false)
+		menu.show_pause()
+		return
+	var best := ""
+	for s in saves():
+		if best == "" or FileAccess.get_modified_time(_path(s)) > FileAccess.get_modified_time(_path(best)): best = s
+	var why := load_slot(best)
+	if why != "": load_page(false); menu.say(why.to_upper(), false)
+
+# asks before a valley on hold is thrown away
+func _drop(then: Callable) -> void:
+	if held:
+		menu.confirm("LEAVE THE OLD VALLEY?", "The valley on hold is lost, unless it is saved.", then, show_main)
+	else: then.call()
+
+func _play_rows(_m: Menu) -> Callable:
+	var names: Array = KINDS.map(func(a: Array) -> String: return a[1])
+	menu.choice("VALLEY", names, kind_, func() -> void: kind_ = menu.items[0].index, [
+		"An empty valley and 400 jewel steel. Hints lead to the first wagon.",
+		"A small factory already sends arrows and repair kits, but too few to hold the line.",
+		"Two factories, shieldbreakers and rockets. All passes are supplied, but the enemy grows faster than you."])
+	menu.choice("ENEMY", FOES.map(func(a: Array) -> String: return a[0]), foe, func() -> void:
+		foe = menu.items[1].index
+		_write_settings(), FOES.map(func(a: Array) -> String: return "He grows at %d%% of the normal speed." % a[1]))
+	menu.add(Row.BUTTON, "LOAD A SAVE", load_page.bind(false)).dead = saves().is_empty()
+	return func() -> void: _drop(func() -> void: start(KINDS[kind_][0]))
 
 func start(kind: String, sim: Sim = null) -> void:
 	if sim == null:
 		sim = Plan.make(kind, FOES[foe][1])
 	_open(sim, kind)
 
-func _open(sim: Sim, kind: String) -> void:
-	if game: game.queue_free()
-	if menu: menu.queue_free(); menu = null
-	game = Game.new(); game.start = kind; add_child(game); game.setup(self, sim)
-	game.look_at_tile(46, 32); game.zoom = 0.62 * ui_scale()
+func _open(sim: Sim, kind: String, replay: Array = [], done := 0) -> void:
+	_close_game()
+	menu.close()
+	game = Game.new(); game.start = kind; game.replay = replay; game.replay_at = done; add_child(game); game.setup(self, sim)
+	game.look_at_tile(46, 32); game.zoom = 0.62 * ui_scale() / menu.prefs.text_scale() * (0.85 if touch_on else 1.0)
 
 func pause_menu() -> void:
-	if game == null: return
+	if game == null or not game.replay.is_empty() or game.ended or menu.page != "": return
 	game.set_paused(true)
-	var v := _page("Pause")
-	_add(v, "Go on (Esc)", resume)
-	_add(v, "Save", save_page)
-	_add(v, "Load", load_page.bind(true)).disabled = saves().is_empty()
-	_add(v, "Settings", settings_page.bind(true))
-	_add(v, "Keys", keys_page)
-	_add(v, "Try other numbers (F1)", func() -> void: resume(); game.hud.toggle("tune"))
-	_add(v, "Copy the replay code", func() -> void: resume(); _copy_code(), "Every order of this game as text")
-	_add(v, "Start again", func() -> void: start(game.start))
-	_add(v, "Back to the menu", main_menu)
+	menu.show_pause()
 
-func _copy_code() -> void:
-	var c := Plan.code(game.sim, game.start)
-	if c != "": DisplayServer.clipboard_set(c)
-	game.hud.toast("The code of this game is in the clipboard" if c != "" else "This valley began in an older version of the game: it has no replay code", Look.TEXT if c != "" else Look.WARM)
+func _pause_rows(_m: Menu) -> void:
+	menu.add(Row.BUTTON, "SAVE", save_page)
+	menu.add(Row.BUTTON, "LOAD", load_page.bind(true)).dead = saves().is_empty()
+	menu.add(Row.BUTTON, "COPY THE REPLAY CODE", _copy_code, "Every order of this game as text")
 
 func resume() -> void:
-	if menu: menu.queue_free(); menu = null
-	game.set_paused(false)
+	menu.close()
+	if game: game.set_paused(false)
 
-func keys_page() -> void:
-	var v := _page("Keys", 640)
-	var g := GridContainer.new(); g.columns = 2; g.add_theme_constant_override("h_separation", 24); v.add_child(g)
-	for a: Array in [["WASD, arrows, middle mouse, drag the ground", "Move the map"], ["Wheel", "Zoom to the pointer"], ["1 to 0, E, F, G, H", "Choose a building"], ["Left mouse", "Build, drag for a belt or a row. Without a building: open what is there"],
-			["Right mouse", "Put the building away. Without one: remove, drag for an area"], ["R", "Turn. While dragging a belt: flip the corner"], ["Q", "Take what is under the pointer into the hand"], ["Ctrl C, Ctrl X, Ctrl V", "Copy, cut, paste an area"],
-			["Ctrl Z, Ctrl Y", "Undo, redo"], ["V", "What does it wait for?"], ["T, P, L", "Research, numbers, letters"], ["Space, + and -", "Pause, speed"], ["F1, F3", "Try other numbers, times"]]:
-		g.add_child(Look.label(a[0], 15, Look.GOLD)); g.add_child(Look.label(a[1], 15))
-	_add(v, "Back", pause_menu)
+func _restart() -> void:
+	var kind: String = game.start if game and game.start != "loaded" else "new"
+	menu.confirm("RESTART?", "The valley begins again, what was built is lost.", func() -> void: start(kind), func() -> void: menu.show_pause())
 
-func settings_page(from_game: bool) -> void:
-	var v := _page("Settings")
-	for a: Array in [["Volume", 0.0, 1.0, volume, func(x: float) -> void: volume = x; Sound.volume(x)], ["Size of the texts", 0.8, 1.4, size_, func(x: float) -> void: size_ = x]]:
-		var h := HBoxContainer.new(); v.add_child(h)
-		var l := Look.label(a[0], 17); l.custom_minimum_size = Vector2(170, 0); h.add_child(l)
-		var s := HSlider.new(); s.min_value = a[1]; s.max_value = a[2]; s.step = 0.05; s.value = a[3]; s.size_flags_horizontal = Control.SIZE_EXPAND_FILL; s.custom_minimum_size = Vector2(0, 28); s.focus_mode = Control.FOCUS_NONE; h.add_child(s)
-		s.drag_ended.connect(func(_c: bool) -> void: a[4].call(s.value); _write_settings(); sound.play("place"))
-	for a: Array in [["Full screen", full, func(on: bool) -> void: full = on; _apply_full()], ["Calm mode: nothing pulses or blinks", calm, func(on: bool) -> void: calm = on]]:
-		var h := HBoxContainer.new(); v.add_child(h)
-		var l := Look.label(a[0], 17); l.size_flags_horizontal = Control.SIZE_EXPAND_FILL; h.add_child(l)
-		var c := Look.button("On" if a[1] else "Off", func() -> void: pass); c.toggle_mode = true; c.set_pressed_no_signal(a[1]); c.custom_minimum_size.x = 64; h.add_child(c)
-		c.toggled.connect(func(on: bool) -> void: c.text = "On" if on else "Off"; a[2].call(on); _write_settings(); sound.play("click"))
-	_add(v, "Back", pause_menu if from_game else main_menu)
+func _copy_code() -> void:
+	var c := Plan.code(game.sim, game.start, Menu.Board.player_name()) if game else ""
+	if c != "": DisplayServer.clipboard_set(c)
+	menu.say("COPIED" if c != "" else "NO CODE: THIS VALLEY IS FROM AN OLDER VERSION", c != "")
 
-func _apply_full() -> void:
-	DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN if full else DisplayServer.WINDOW_MODE_WINDOWED)
+func _game_rows(_m: Menu) -> void:
+	menu.choice("HINTS", ["OFF", "ON"], int(hints), func() -> void:
+		hints = menu.items[Menu.TABS.size()].index == 1
+		if game: game.hud.hints_on = hints; game.hud._update_hint()
+		_write_settings(), "The guide through the first steps of a new valley.")
+
+func _general_rows(_m: Menu) -> void:
+	var live := game != null and not held and game.replay.is_empty()
+	var tool_ := func(n: String) -> void:
+		resume(); game.hud.toggle(n)
+	menu.add(Row.BUTTON, "TUNING SLIDERS", tool_.bind("tune"), "Speed, enemy, wagons and belts, for testing. A game with other numbers is not listed.").dead = not live
+	menu.add(Row.BUTTON, "TIMES", tool_.bind("times"), "Pictures a second and the time of a step").dead = not live
+	menu.add(Row.BUTTON, "ASSET SHEET", func() -> void: show_sheet(func() -> void: menu.show_settings(menu._back, 3)), "Every picture of the game on one page")
+
+func _controls() -> Array:
+	var touch: Array = ["TOUCH:  drag the ground to move, pinch with two fingers to zoom.",
+		"Tap a building in the bar, then drag or tap on the ground. Belt: drag, or tap corner by corner and press DONE.",
+		"TURN turns, DONE puts the tool away or closes a window. Tap a machine to look into it, tap a pass at the top for its depot."]
+	var keys: Array = []
+	for a: Array in [["WASD, arrows, drag the ground", "move the map"], ["Wheel", "zoom to the pointer"], ["1 to 0, E, F, G, H", "choose a building"], ["Left mouse", "build, drag for a belt or a row, or open a machine"],
+			["Right mouse", "put the building away; without one, remove an area"], ["R, Q", "turn, take what is under the pointer"], ["Ctrl C, X, V", "copy, cut, paste an area"], ["Ctrl Z, Ctrl Y", "undo, redo"],
+			["V", "what does it wait for?"], ["T, P, L", "research, numbers, letters"], ["Space, + and -", "pause, speed"], ["Esc", "pause menu"], ["F1, F3", "tuning sliders, times"]]:
+		keys.append("%s:  %s" % a)
+	return touch + keys if menu.big() else keys + touch
+
+func _wipe() -> void:
+	for s: String in ["1", "2", "3", "auto"]: DirAccess.remove_absolute(_path(s))
+	if not test: DirAccess.remove_absolute("user://settings.cfg")
+	foe = 1; hints = true; kind_ = 0
 
 func _read_settings() -> void:
 	var c := ConfigFile.new()
-	if c.load("user://settings.cfg") != OK: return
-	volume = c.get_value("s", "volume", volume); calm = c.get_value("s", "calm", calm); size_ = c.get_value("s", "size", size_); foe = clampi(c.get_value("s", "foe", foe), 0, 3)
-	full = c.get_value("s", "full", full)
-	if full and not OS.has_feature("web") and not OS.get_cmdline_user_args().size() > 0: _apply_full()
+	if test or demo != "" or c.load("user://settings.cfg") != OK: return
+	foe = clampi(c.get_value("s", "foe", foe), 0, 3); hints = c.get_value("s", "hints", hints)
 
 func _write_settings() -> void:
-	if test: return
+	if test or demo != "": return
 	var c := ConfigFile.new()
-	for a: Array in [["volume", volume], ["calm", calm], ["size", size_], ["foe", foe], ["full", full]]: c.set_value("s", a[0], a[1])
+	c.set_value("s", "foe", foe); c.set_value("s", "hints", hints)
 	c.save("user://settings.cfg")
+
+# ---------- keys and fingers ----------
+
+func _input(e: InputEvent) -> void:
+	if e is InputEventScreenTouch and not touch_on: _set_touch(true)
+	elif (e is InputEventKey or e is InputEventJoypadButton) and e.pressed and touch_on and not _forced: _set_touch(false)
+	if demo == "scene" or _sheet != null or not e.is_pressed() or e.is_echo(): return
+	var key: int = e.keycode if e is InputEventKey else 0
+	var pad: int = e.button_index if e is InputEventJoypadButton else -1
+	if game and not game.replay.is_empty() and menu.page == "" and (key == KEY_ESCAPE or pad == JOY_BUTTON_START):
+		show_main()
+	elif menu.page != "" and (e.is_action_pressed("ui_cancel") or pad == JOY_BUTTON_START):
+		menu.back()
+	elif pad == JOY_BUTTON_START:
+		pause_menu()
+	else: return
+	get_viewport().set_input_as_handled()
+
+func _set_touch(on: bool) -> void:
+	touch_on = on
+	Look.least = 15 if on else 0
+	if game: game.hud.rebuild()
 
 # ---------- saves ----------
 
@@ -199,47 +325,134 @@ func load_slot(slot: String) -> String:                    # "" = fine
 	return why
 
 func _slot_name(s: String) -> String:
-	var t := "Autosave" if s == "auto" else "Slot " + s
-	if not FileAccess.file_exists(_path(s)): return t + "   empty"
+	var t := "AUTOSAVE" if s == "auto" else "SLOT " + s
+	if not FileAccess.file_exists(_path(s)): return t + "   EMPTY"
 	return "%s   %s" % [t, Time.get_datetime_string_from_unix_time(FileAccess.get_modified_time(_path(s)) + Time.get_time_zone_from_system().bias * 60, true).left(16)]
 
+func _slot_page(name_: String, title: String, back: Callable) -> void:
+	menu.open(name_, title, back, {"dim": menu.in_match(), "area": Rect2(560, 236, 800, 700), "width": 800.0, "title_at": Vector2(960, 150), "tip_at": Vector2(960, 205), "tip_align": 1})
+
+func _end_slot_page(back: Callable) -> void:
+	menu.fixed(Row.BUTTON, "BACK", back, Rect2(140, menu.footer_y(), 420, menu.row_height()))
+	menu.ready_page(0)
+
 func save_page() -> void:
-	var v := _page("Save")
+	_slot_page("save", "SAVE", menu.show_pause)
 	for s: String in ["1", "2", "3"]:
-		_add(v, _slot_name(s), func() -> void: var ok := save_slot(s, game.sim); resume(); game.hud.toast("Saved in slot %s" % s if ok else "Could not write the save", Look.OK if ok else Look.DANGER))
-	_text(v, "The game also saves by itself every five minutes.")
-	_add(v, "Back", pause_menu)
+		menu.add(Row.BUTTON, _slot_name(s), func() -> void:
+			var ok := save_slot(s, game.sim)
+			resume(); game.hud.toast("Saved in slot %s" % s if ok else "Could not write the save", Look.OK if ok else Look.DANGER))
+	menu.label("The game also saves by itself every five minutes.", Style.MUTED)
+	_end_slot_page(menu.show_pause)
 
 func load_page(from_game: bool) -> void:
-	var v := _page("Load")
-	var note := Look.label("", 15, Look.DANGER)
-	for s in saves(): _add(v, _slot_name(s), func() -> void: note.text = load_slot(s))
-	v.add_child(note)
-	_add(v, "Back", pause_menu if from_game else main_menu)
+	var back := func() -> void:
+		if from_game: menu.show_pause()
+		else: show_main()
+	_slot_page("load", "LOAD", back)
+	for s in saves():
+		menu.add(Row.BUTTON, _slot_name(s), func() -> void:
+			var go := func() -> void:
+				var why := load_slot(s)
+				if why != "": load_page(from_game); menu.say(why.to_upper(), false)
+			if from_game: go.call()
+			else: _drop(go))
+	_end_slot_page(back)
+
+# ---------- replays ----------
+
+func _check_code(text: String) -> Dictionary:
+	var a := Plan.read(text)
+	if a.is_empty():
+		if text == "": return {"err": "NOTHING TO PASTE"}
+		for other: Array in [["CST1.", "THIS CODE COMES FROM AN OLDER VERSION"], ["CST", "THIS CODE COMES FROM ANOTHER VERSION"], ["CSM", "THIS IS A CODE OF COOL SMASH"], ["CSH", "THIS IS A CODE OF CLASHING SHADOWS"], [Data.CODE, "THIS CODE CANNOT BE READ"]]:
+			if text.begins_with(Data.CODE): break
+			if text.begins_with(other[0]): return {"err": other[1]}
+		return {"err": "THIS CODE CANNOT BE READ" if text.begins_with(Data.CODE) else "NOT A %s CODE" % Look.TITLE.to_upper()}
+	var who: String = str(a[4]).left(12)
+	return {"label": "%sA VALLEY OF %s" % [who + ": " if who != "" else "", Strip.clock(a[2] / 30)]}
+
+func _watch_code(text: String) -> void:
+	var a := Plan.read(text)
+	if not a.is_empty(): _drop(watch.bind(a))
+
+# plays the orders of a code in the real game, from where the player began
+func watch(a: Array) -> void:
+	var o := Plan.origin(a[0], a[3], a[2])
+	_open(o[0], o[1], a, o[2])
 
 # ---------- the end ----------
 
+func _listed(s: Sim, kind: String) -> bool:                # a game with other numbers than the menu offers is not compared
+	var strength := 0
+	var begin: int = {"30": 54000, "60": 108000}.get(kind, 0)
+	for o: Array in s.log_:
+		var a: Dictionary = o[1]
+		if a.op == "gift" and o[0] >= begin or a.op == "old": return false
+		if a.op == "tune":
+			strength += 1
+			if a.k != "strength" or o[0] > begin or strength > 1: return false
+	return true
+
+func _write_score() -> void:
+	var s := game.sim
+	var o := Plan.origin(s.seed_, s.log_, s.tick)
+	var kind: String = o[1]
+	if not _listed(s, kind): return
+	var seconds := s.tick / 30
+	var won := s.won > 0
+	var strength := s.front.strength
+	var held_for: int = seconds - {"30": 1800, "60": 3600}.get(kind, 0)
+	var base := 10000 + maxi(0, 14400 - held_for) if won else mini(9999, held_for)
+	var level := "normal"
+	for f: Array in FOES:
+		if f[1] == strength: level = f[0].to_lower()
+	var name_ := Menu.Board.player_name()
+	menu.board.add({"name": name_, "score": base * strength / 100, "t": seconds, "diff": level, "won": won, "kind": KINDS.filter(func(a: Array) -> bool: return a[0] == kind)[0][1],
+		"code": Plan.code(s, kind, name_), "v": Data.VERSION})
+
 func end_screen() -> void:
+	var again := not game.replay.is_empty()
+	if not again: _write_score()
+	var cols := 2 if menu.big() else 1
+	menu.open("end", "", show_main, {"dim": true, "area": Rect2(145 if cols == 2 else 640, 700, 1630 if cols == 2 else 640, 370), "cols": cols, "width": 800.0 if cols == 2 else 640.0, "tip_at": Vector2(960, 1064), "tip_align": 1})
+	if again:
+		var a := game.replay
+		menu.add(Row.BUTTON, "WATCH AGAIN", watch.bind(a), "", Style.OK)
+	else:
+		var kind: String = game.start if game.start != "loaded" else "new"
+		menu.add(Row.BUTTON, "RESTART", start.bind(kind), "", Style.OK)
+		if not saves().is_empty(): menu.add(Row.BUTTON, "LOAD", load_page.bind(false))
+		menu.add(Row.BUTTON, "COPY THE REPLAY CODE", _copy_code)
+	menu.add(Row.BUTTON, "MAIN MENU", show_main)
+	menu.ready_page(0)
+
+func _draw_end(ci: CanvasItem) -> void:
 	var s := game.sim
 	var won := s.won > 0
-	var v := _page("The passes are ours" if won else "The enemy stands in the valley", 620)
-	if won: _text(v, "Two of his fortresses have fallen. You won the war in %s." % Strip.clock(s.tick / 30), 18, Look.TEXT)
-	else: _text(v, "He came over %s after %s." % [Data.PASS_NAME[s.front.where], Strip.clock(s.tick / 30)], 18, Look.TEXT)
+	var lines: Array = []                                  # text, size, colour
+	if game.ran_out: lines.append(["THE RECORDING ENDS HERE", 48, Look.ACCENT])
+	else: lines.append(["THE PASSES ARE OURS" if won else "THE ENEMY STANDS IN THE VALLEY", 56, Look.OK if won else Look.DANGER])
+	if won: lines.append(["Two of his fortresses have fallen. You won the war in %s." % Strip.clock(s.tick / 30), 30, Look.TEXT])
+	elif s.front.lost >= 0: lines.append(["He came over %s after %s." % [Data.PASS_NAME[s.front.where], Strip.clock(s.tick / 30)], 30, Look.TEXT])
 	var sent: Array[String] = []
 	for g in Front.GOODS:
 		var n := 0
 		for p in 3: n += s.front.spent[p * Front.GOODS + g] / 1000
 		if n > 0: sent.append("%d %s" % [n, Hud.GOODS_NAME[g]])
-	_text(v, "Used at the passes: " + (", ".join(sent) if sent.size() > 0 else "nothing"))
-	if not won: _text(v, "What was missing at %s: %s" % [Data.PASS_NAME[s.front.where], _lack(s, s.front.where)], 16, Look.WARM)
+	lines.append(["Used at the passes: " + (", ".join(sent) if sent.size() > 0 else "nothing"), 26, Look.MUTED])
+	if not won and s.front.lost >= 0: lines.append(["What was missing at %s: %s" % [Data.PASS_NAME[s.front.where], _lack(s, s.front.where)], 28, Look.WARM])
 	var best := {}
 	for l in s.letters:
 		if best.is_empty() or l.held * 10000 + l.diff > best.held * 10000 + best.diff: best = l
-	if not best.is_empty(): _text(v, "The convoy that changed most, %s, %s: %s" % [Data.PASS_NAME[best.p], Strip.clock(best.t), Hud.letter_text(best)], 16, Look.GOLD)
-	_add(v, "Start again", start.bind(game.start if game.start != "loaded" else "new"))
-	if saves().size() > 0: _add(v, "Load", load_page.bind(false))
-	_add(v, "Copy the replay code", _copy_code)
-	_add(v, "Back to the menu", main_menu)
+	if not best.is_empty(): lines.append(["The convoy that changed most, %s, %s: %s" % [Data.PASS_NAME[best.p], Strip.clock(best.t), Hud.letter_text(best)], 28, Look.GOLD])
+	var font := ThemeDB.fallback_font
+	ci.draw_style_box(Look.box(Color(Look.BG2, 0.9), Color(Look.LINE, 0.7), 24, 2), Rect2(310, 70, 1300, 600))
+	var y := 100.0
+	for a: Array in lines:
+		var h := font.get_multiline_string_size(a[0], HORIZONTAL_ALIGNMENT_CENTER, 1220, a[1]).y
+		ci.draw_multiline_string(font, Vector2(350, y + font.get_ascent(a[1])), a[0], HORIZONTAL_ALIGNMENT_CENTER, 1220, a[1], -1, a[2])
+		y += h + 22.0
 
 func _lack(s: Sim, p: int) -> String:
 	var l: Array[String] = []
@@ -248,3 +461,30 @@ func _lack(s: Sim, p: int) -> String:
 	if s.front.mix_at(p, s.front.t, 1) >= 40 and s.front.st[p * Front.SIZE + Front.S + Front.BREAKER] < 1000: l.append("shieldbreakers against armour")
 	if s.front.mix_at(p, s.front.t, 2) >= 25 and s.front.st[p * Front.SIZE + Front.S + Front.LANTERN] < 1000: l.append("lanterns against shinobi")
 	return ", ".join(l) if l.size() > 0 else "more of everything, he had grown too strong"
+
+# ---------- the asset sheet and the demo scene ----------
+
+func show_sheet(back: Callable) -> void:
+	menu.close()
+	_sheet_list = Assets.new()
+	_sheet_list.host = self
+	add_child(_sheet_list)
+	await _sheet_list.make()
+	_sheet = Sheet.new()
+	_sheet.entries = _sheet_list.entries()
+	_sheet.ground = _sheet_list.ground
+	if back.is_valid():
+		_sheet.closed = func() -> void:
+			_sheet.queue_free(); _sheet_list.queue_free()
+			_sheet = null
+			back.call()
+	_front.add_child(_sheet)
+
+# one composed moment from the real game, frozen, the same on every load
+func demo_scene() -> void:
+	var s := Plan.make("60")
+	for i in 900: s.step()
+	s.events.clear()
+	start("60", s)
+	game.freeze()
+	game.look_at_tile(52, 34); game.zoom = 0.66 * ui_scale()

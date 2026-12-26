@@ -54,6 +54,13 @@ var fresh := Vector2i(-1, -1)                              # just built here: no
 var _ghost_key := ""
 var _pan := false
 var _autosave := 0
+var replay: Array = []                                     # [seed, kind, steps, orders, name] of a code that is watched, else empty
+var replay_at := 0                                         # orders already carried out
+var ran_out := false                                       # the recording is over, the war was not
+var frozen := false                                        # the demo scene: one picture, no hands
+var fingers := {}                                          # touches on the ground
+var _multi := false                                        # two fingers: move and zoom, nothing is built
+var _tap := false                                          # this touch acts when the finger lifts
 
 func setup(main_: Node, sim_: Sim) -> void:
 	main = main_; sim = sim_
@@ -61,7 +68,19 @@ func setup(main_: Node, sim_: Sim) -> void:
 	map = Map.new(); add_child(map); map.setup(sim, main.atlas.small, main.atlas.big)
 	over = Node2D.new(); add_child(over); over.draw.connect(_draw_over)
 	hud = Hud.new(); add_child(hud); hud.setup(self)
+	_autosave = sim.tick / (30 * 300)
 	_place_camera()
+
+func set_held(v: bool) -> void:                            # out of sight and standing still, behind the main menu
+	process_mode = Node.PROCESS_MODE_DISABLED if v else Node.PROCESS_MODE_INHERIT
+	map.visible = not v; over.visible = not v; hud.visible = not v
+	fingers.clear(); _multi = false; _pan = false; button = 0
+	if not v: set_paused(true)
+
+func freeze() -> void:
+	frozen = true; paused = true
+	map.clock = 1.0; map.back = 0.0
+	hud.freeze()
 
 func load_sim(s: Sim) -> void:
 	sim = s; map.use(s); picked = 0; ended = false; _drop_tool(); hud.reset()
@@ -79,7 +98,7 @@ func to_world(p: Vector2) -> Vector2:
 
 func zoom_at(p: Vector2, f: float) -> void:
 	var w := to_world(p)
-	zoom = clampf(zoom * f, 0.22, 3.0)
+	zoom = clampf(zoom * f, 0.22 / main.px(), 3.0 / main.px())
 	cam = w - (p - _screen() / 2) / zoom
 	moved = true
 
@@ -87,20 +106,25 @@ func look_at_tile(x: float, y: float) -> void:
 	cam = Vector2(x, y) * T
 
 func _process(delta: float) -> void:
-	if not paused and not ended:
+	if frozen:
+		_place_camera(); map.refresh(false); over.queue_redraw()
+		return
+	if not paused and not ended and not main.busy():
 		acc += minf(delta, 0.1) * Data.STEPS * speed
-		var n := mini(int(acc), 16)
+		var n := mini(int(acc), 16 if replay.is_empty() else 64)
 		acc -= int(acc)
 		if n > 0:
 			var t := Time.get_ticks_usec()
-			for i in n: sim.step()
+			for i in n:
+				if not replay.is_empty() and not _orders(): break
+				sim.step()
 			var ms := (Time.get_ticks_usec() - t) / 1000.0 / n
 			step_ms = lerpf(step_ms, ms, 0.05); step_max = maxf(step_max * 0.995, ms)
 			_events()
 		map.back = 1.0 - acc
 		map.clock += delta * (0.0 if main.calm else 1.0)
 		var five := sim.tick / (30 * 300)
-		if five > _autosave and not main.test: main.save_slot("auto", sim)
+		if five > _autosave and not main.test and replay.is_empty(): main.save_slot("auto", sim)
 		_autosave = five
 	if not main.busy():
 		var v := Vector2(float(Input.is_physical_key_pressed(KEY_D)) - float(Input.is_physical_key_pressed(KEY_A)), float(Input.is_physical_key_pressed(KEY_S)) - float(Input.is_physical_key_pressed(KEY_W)))
@@ -114,6 +138,16 @@ func _process(delta: float) -> void:
 	_make_ghost()
 	over.queue_redraw()
 
+func _orders() -> bool:                                    # the recorded orders of this step; false at the end of the recording
+	var l: Array = replay[3]
+	while replay_at < l.size() and l[replay_at][0] == sim.tick:
+		sim.act(l[replay_at][1]); replay_at += 1
+	if sim.tick < replay[2] or sim.front.lost >= 0 or sim.won > 0: return true
+	_events()
+	if not ended:
+		ended = true; ran_out = true; hud.show_end()
+	return false
+
 func _events() -> void:
 	for e in sim.events:
 		hud.news(e)
@@ -125,6 +159,7 @@ func _events() -> void:
 # ---------- hands ----------
 
 func act(a: Dictionary, sound := "place") -> Dictionary:
+	if not replay.is_empty(): return {"ok": false, "n": 0, "why": ""}
 	var r := sim.act(a)
 	if r.n > 0: main.sound.play(sound)
 	elif r.why != "": hud.toast(r.why, Look.DANGER); main.sound.play("no")
@@ -133,13 +168,16 @@ func act(a: Dictionary, sound := "place") -> Dictionary:
 
 func take(type: int) -> void:
 	_drop_tool()
+	if not replay.is_empty(): return
 	if not sim.has_tech(Data.BUILD[type][5]):
 		hud.toast("%s: research it first (T)" % Data.BUILD[type][0], Look.DANGER); main.sound.play("no")
 		return
 	tool = type; picked = 0; main.sound.play("click"); hud.tool_changed()
 
 func set_mode(m: String) -> void:
-	_drop_tool(); mode = m; picked = 0; hud.tool_changed()
+	_drop_tool()
+	if not replay.is_empty(): return
+	mode = m; picked = 0; hud.tool_changed()
 
 func _drop_tool() -> void:
 	tool = 0; mode = ""; pen = false; from = Vector2i(-1, -1); button = 0; flip = false; _ghost_key = ""
@@ -214,8 +252,40 @@ func arm_idle(x: int, y: int, d: int) -> String:           # why an arm would ca
 		return "%s is not needed there" % Data.ITEM_NAME[sim.e_opt[end[0]]]
 	return ""
 
+func done() -> void:                                       # Esc, and the DONE button for fingers
+	if pen: pen = false; from = Vector2i(-1, -1)
+	elif tool > 0 or mode != "": _drop_tool()
+	elif not hud.close_top(): main.pause_menu()
+
+func _input(e: InputEvent) -> void:
+	if e is InputEventScreenTouch and not e.pressed:
+		fingers.erase(e.index)
+		if fingers.is_empty(): _multi = false
+
+func _finger(e: InputEvent) -> void:
+	if e is InputEventScreenTouch:
+		if not e.pressed: return
+		hud.fold()
+		fingers[e.index] = e.position
+		if fingers.size() == 2:                            # the second finger takes back what the first one began
+			_multi = true; _pan = false; button = 0; _tap = false; _ghost_key = ""
+			if not pen: from = Vector2i(-1, -1)
+	elif fingers.has(e.index):
+		if fingers.size() < 2: fingers[e.index] = e.position; return
+		var a := _two()
+		fingers[e.index] = e.position
+		var b := _two()
+		if a[1] > 10.0 and b[1] > 10.0: zoom_at(b[0], b[1] / a[1])
+		cam -= (b[0] - a[0]) / zoom; moved = true
+
+func _two() -> Array:                                      # middle and distance of the first two fingers
+	var p: Array = fingers.values()
+	return [(p[0] + p[1]) * 0.5, p[0].distance_to(p[1])]
+
 func _unhandled_input(e: InputEvent) -> void:
-	if main.busy(): return
+	if main.busy() or frozen: return
+	if e is InputEventScreenTouch or e is InputEventScreenDrag: _finger(e); return
+	if _multi and e is InputEventMouse: return
 	if e is InputEventMouseMotion:
 		if _pan or e.button_mask & MOUSE_BUTTON_MASK_MIDDLE:
 			cam -= e.relative / zoom; moved = true
@@ -228,7 +298,8 @@ func _unhandled_input(e: InputEvent) -> void:
 			MOUSE_BUTTON_WHEEL_DOWN: if e.pressed: zoom_at(e.position, 1.0 / 1.15)
 			MOUSE_BUTTON_LEFT: _press(e) if e.pressed else _release(e)
 			MOUSE_BUTTON_RIGHT:
-				if e.pressed:
+				if not replay.is_empty(): pass
+				elif e.pressed:
 					if pen: pen = false; from = Vector2i(-1, -1)
 					elif tool > 0 or mode != "": _drop_tool()
 					else: from = tile; button = 2
@@ -237,7 +308,8 @@ func _unhandled_input(e: InputEvent) -> void:
 	elif e is InputEventKey and e.pressed: fresh = Vector2i(-1, -1); _ghost_key = ""; _key(e); get_viewport().set_input_as_handled()
 
 func _press(e: InputEventMouseButton) -> void:
-	if mode == "paste":
+	if main.touch_on and (mode == "paste" or tool == Data.BELT and pen): _tap = true
+	elif mode == "paste":
 		act({"op": "build", "l": ghost})
 	elif mode != "": from = tile; button = 1
 	elif tool == Data.BELT and pen: _belt_leg()
@@ -246,9 +318,14 @@ func _press(e: InputEventMouseButton) -> void:
 
 func _release(e: InputEventMouseButton) -> void:
 	_ghost_key = ""; _make_ghost()
+	if _tap:
+		_tap = false
+		if mode == "paste": act({"op": "build", "l": ghost})
+		elif pen: _belt_leg()
+		return
 	if _pan:
 		_pan = false
-		if e.position.distance_to(grab) < 6: _choose()
+		if e.position.distance_to(grab) < (20 if main.touch_on else 6): _choose()
 		return
 	if button != 1: return
 	button = 0
@@ -321,6 +398,7 @@ func _pick() -> void:
 	hud.tool_changed()
 
 func _key(e: InputEventKey) -> void:
+	if not replay.is_empty() and not e.keycode in [KEY_SPACE, KEY_PAUSE, KEY_PLUS, KEY_EQUAL, KEY_KP_ADD, KEY_MINUS, KEY_KP_SUBTRACT, KEY_V, KEY_T, KEY_P, KEY_L, KEY_F3]: return
 	if e.is_command_or_control_pressed():
 		match e.keycode:
 			KEY_C: set_mode("copy")
@@ -330,10 +408,7 @@ func _key(e: InputEventKey) -> void:
 			KEY_Y: act({"op": "redo"})
 		return
 	match e.keycode:
-		KEY_ESCAPE:
-			if pen: pen = false; from = Vector2i(-1, -1)
-			elif tool > 0 or mode != "": _drop_tool()
-			elif not hud.close_top(): main.pause_menu()
+		KEY_ESCAPE: done()
 		KEY_R: _turn()
 		KEY_Q: _pick()
 		KEY_X, KEY_DELETE: set_mode("remove")
@@ -353,7 +428,7 @@ func _key(e: InputEventKey) -> void:
 				else: take(KEYS[e.keycode])
 
 func set_speed(v: int) -> void:
-	speed = clampi(v, 1, 4); paused = false; hud.time_changed()
+	speed = clampi(v, 1, 4 if replay.is_empty() else 32); paused = false; hud.time_changed()
 
 func set_paused(v: bool) -> void:
 	paused = v; hud.time_changed()

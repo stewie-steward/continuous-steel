@@ -3,7 +3,6 @@ extends RefCounted
 const Data := preload("res://rules/data.gd")
 
 const TITLE := "Continuous Steel"                          # the title, only here (and as window title in project.godot)
-const CODE := "CST"                                        # first letters of the replay codes
 const BG0 := Color("#0c3a44")
 const BG1 := Color("#06222a")
 const BG2 := Color("#020c10")
@@ -60,9 +59,13 @@ static func theme() -> Theme:
 	t.set_constant("separation", "HBoxContainer", 8); t.set_constant("separation", "VBoxContainer", 6)
 	return t
 
+static var least := 0                                      # smallest letters, raised for fingers
+
+static func fs(size: int) -> int: return maxi(size, least)
+
 static func label(text: String, size := 16, color := TEXT) -> Label:
 	var l := Label.new()
-	l.text = text; l.add_theme_font_size_override("font_size", size); l.add_theme_color_override("font_color", color)
+	l.text = text; l.add_theme_font_size_override("font_size", fs(size)); l.add_theme_color_override("font_color", color)
 	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	return l
 
