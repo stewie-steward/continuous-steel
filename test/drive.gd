@@ -366,6 +366,13 @@ func _points() -> void:                                    # small things that o
 	await key(KEY_T)
 	await run(10.0); hud = g.hud; hud._update_warnings(); await _frames(6)
 	must(str(hud._warn.get_meta("text")).contains("academy"), "the warnings say within ten seconds that the study waits: " + str(hud._warn.get_meta("text")))
+	# "machines are full" leads to the machine and opens it
+	var jam: Button = null
+	for b: Button in hud._warn.find_children("*", "Button", true, false):
+		if b.text.contains("full"): jam = b
+	if jam: await click(jam.get_global_transform_with_canvas() * (jam.size / 2)); await _frames(6)
+	must(jam != null and g.picked > 0 and s.e_state[g.picked] == Sim.JAMMED and hud._pick != null, "the full-machine warning opens that machine")
+	await shot("p-full"); g.picked = 0; hud.picked_changed()
 	main.menu.prefs.video.text = 2; await _frames(10); await shot("p-warn-big")
 	var low: float = (hud._warn.get_global_transform_with_canvas() * Rect2(Vector2.ZERO, hud._warn.size)).end.y
 	var bar: float = (hud._bar.get_global_transform_with_canvas() * Vector2.ZERO).y
