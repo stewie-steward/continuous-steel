@@ -72,8 +72,8 @@ static func fresh(kind: String) -> Sim:                    # plays the plan from
 	elif kind == "60": build_60(s)
 	return s
 
-static func make(kind: String, strength := 100) -> Sim:    # the prepared valleys are kept as saves, dev/make_starts.gd writes them
-	var s := Sim.new(1)
+static func make(kind: String, strength := 100, land := 1) -> Sim:    # the prepared valleys are kept as saves, dev/make_starts.gd writes them
+	var s := Sim.new(land if kind == "new" else 1)
 	if kind != "new" and s.load_from(FileAccess.get_file_as_bytes("res://view/start_%s.save" % kind)) != "": s = fresh(kind)
 	if strength != 100: s.act({"op": "tune", "k": "strength", "v": strength})      # an order, so that the replay code knows it
 	s.events.clear()                                       # old news

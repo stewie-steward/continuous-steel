@@ -466,7 +466,7 @@ func _draw_over() -> void:
 		var type: int = ghost[i]
 		var o: int = sim.ore_at(type, ghost[i + 1], ghost[i + 2]) if type == Data.RIG or type == Data.GROVE else (ghost[i + 4] if type != Data.ARM else 0)
 		var warn: bool = ghost_warn[i / 5]
-		map.picture(over, type, ghost[i + 1], ghost[i + 2], ghost[i + 3], o, Color(1, 0.45, 0.45, 0.75) if bad else Color(1, 1, 1, 0.82))
+		map.picture(over, type, ghost[i + 1], ghost[i + 2], ghost[i + 3], o, Color(1, 0.45, 0.45, 0.75) if bad else Color(1, 0.8, 0.3, 0.85) if warn else Color(1, 1, 1, 0.82))
 		var s := Data.size_of(type, ghost[i + 3])
 		over.draw_rect(Rect2(ghost[i + 1] * T, ghost[i + 2] * T, s.x * T, s.y * T), Color(Look.DANGER if bad else Look.GOLD if warn else Look.OK, 0.9), false, (3.0 if warn else 1.5) / zoom)
 		if type == Data.ARM: _draw_reach(ghost[i + 1], ghost[i + 2], ghost[i + 3])

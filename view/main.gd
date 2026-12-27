@@ -26,6 +26,7 @@ var sound: Sound
 var game: Game
 var menu := Menu.new()                                     # the shared menu of the family (menu/)
 var held := false                                          # a valley waits behind the main menu
+var land := 1                                              # which ground a new valley has: 1 as always, 2 mirrored
 var calm := false
 var foe := 1
 var kind_ := 0                                             # the start chosen on the play page
@@ -202,12 +203,14 @@ func _play_rows(_m: Menu) -> Callable:
 	menu.choice("ENEMY", FOES.map(func(a: Array) -> String: return a[0]), foe, func() -> void:
 		foe = menu.items[1].index
 		_write_settings(), FOES.map(func(a: Array) -> String: return "He grows at %d%% of the normal speed." % a[1]))
+	menu.choice("LAND", ["AS ALWAYS", "MIRRORED"], land - 1, func() -> void: land = menu.items[2].index + 1, [
+		"The ore fields of a new valley where you know them.", "A new valley with the ore fields on the other side. The prepared valleys stay as they are."])
 	menu.add(Row.BUTTON, "LOAD A SAVE", load_page.bind(false)).dead = saves().is_empty()
 	return func() -> void: _drop(func() -> void: start(KINDS[kind_][0]))
 
 func start(kind: String, sim: Sim = null) -> void:
 	if sim == null:
-		sim = Plan.make(kind, FOES[foe][1])
+		sim = Plan.make(kind, FOES[foe][1], land)
 	_open(sim, kind)
 
 func _open(sim: Sim, kind: String, replay: Array = [], done := 0) -> void:

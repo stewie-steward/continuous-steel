@@ -273,6 +273,13 @@ func _layout() -> void:
 	_bar.scale = Vector2(k, k); _bar.position = Vector2((w - _bar.size.x * k) / 2, h - (6 if touch else 12) - _bar.size.y * k)
 	_tip.reset_size(); _tip.position = Vector2(w - _tip.size.x - 8 if touch else (w - _tip.size.x) / 2, _bar.position.y - 10 - _tip.size.y)
 	_info.reset_size(); _info.position = Vector2(w - _info.size.x - 12, (_warn.position.y + _warn.size.y + 8) if touch else h - 88 - _info.size.y)
+	if not touch and _tip.visible and _info.position.x < _tip.position.x + _tip.size.x:
+		_info.position.y = minf(_info.position.y, _tip.position.y - 6 - _info.size.y)    # never under the box over the bar
+	_left.scale = Vector2.ONE
+	if not touch:                                          # large texts: guide and warnings shrink until they end above the bar
+		_left.reset_size()
+		var fit := clampf((_bar.position.y - 6 - _left.position.y) / maxf(1.0, _left.size.y), 0.6, 1.0)
+		_left.scale = Vector2(fit, fit)
 	_toasts.size = Vector2(900, 200); _toasts.position = Vector2((w - 900) / 2, maxf(Strip.TALL, _bar.position.y - 220 - (_tip.size.y if _tip.visible else 0.0)))
 	_times.position = Vector2(8, _bar.position.y - 30) if touch else Vector2(290, Strip.TALL + 16)
 	var top := 8.0 if touch else Strip.TALL + 20.0         # for fingers a window may cover the passes, never the bar with DONE
@@ -569,7 +576,7 @@ func _update_warnings() -> void:
 		if stop > 0 and Front.ITEM_OF.find(stop) < 0: list.append(["%s: %s blocks the belt" % [Data.PASS_NAME[p], Data.ITEM_NAME[stop].to_lower()], Vector2(34 + p * 29, 8), Look.WARM])
 	var study: String = game.study_waits()
 	if study == "" or s.tech_n[s.tech] != _study_n: _study_n = s.tech_n[s.tech] if s.tech >= 0 else -1; _study_t = s.tick
-	if study.contains("academy") or study != "" and s.tick - _study_t > 1800: list.append(["%s: %s" % [Data.TECH[Data.TECH_ORDER[s.tech]][0], study], Vector2.ZERO, Look.WARM])
+	if study.contains("academy") or study != "" and s.tick - _study_t > 240: list.append(["%s: %s" % [Data.TECH[Data.TECH_ORDER[s.tech]][0], study], Vector2.ZERO, Look.WARM])
 	if full > 0: list.append(["One machine is full" if full == 1 else "%d machines are full" % full, full_at, Look.MUTED, full_id])
 	var text := str(list)
 	if _warn.has_meta("text") and _warn.get_meta("text") == text: return

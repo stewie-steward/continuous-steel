@@ -165,7 +165,7 @@ func _valley() -> void:
 			for y in range(f[2] - f[4], f[2] + f[4] + 1):
 				var a: int = (x - f[1]) * f[4]
 				var b: int = (y - f[2]) * f[3]
-				var c := y * W + x
+				var c := y * W + (x if seed_ != 2 else W - 1 - x)         # valley 2: the deposits lie mirrored
 				if a * a + b * b <= f[3] * f[3] * f[4] * f[4] + (x * 7 + y * 13) % 5 * 60 and ground[c] == 0: ground[c] = f[0]
 
 # ---------- orders ----------

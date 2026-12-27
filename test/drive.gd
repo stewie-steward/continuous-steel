@@ -336,7 +336,7 @@ func _points() -> void:                                    # small things that o
 	await key(KEY_ESCAPE)
 	# step four of the guide
 	hud.step = 3; hud._update_hint(); must(hud.step == 3, "step 4 waits for ore on a belt")
-	s.act({"op": "build", "l": [Data.RIG, 12, 32, 1, 0, Data.BELT, 15, 33, 1, 0, Data.BELT, 16, 33, 1, 0]}); await run(8); hud._update_hint()
+	s.act({"op": "build", "l": [Data.WHEEL, 20, 59, 0, 0, Data.WHEEL, 22, 59, 0, 0, Data.RIG, 12, 32, 1, 0, Data.BELT, 15, 33, 1, 0, Data.BELT, 16, 33, 1, 0]}); await run(8); hud._update_hint()
 	must(hud.step > 3, "and goes on as soon as ore lies on it")
 	hud.step = 12; hud._update_hint(); await shot("p-last-word")
 	must(hud._hint.visible and hud._hint_text.text.contains("The guide ends here") and hud._hint_text.text.contains("200 arrows"), "the guide ends with the rule of the attack")
@@ -363,6 +363,20 @@ func _points() -> void:                                    # small things that o
 		if s.can_research(t) == "" and Data.TECH[t][3] == 0: s.act({"op": "research", "id": t}); break
 	await wait(1.0); must(s.tech >= 0 and g.study_waits() != "", "a study that stands still says why: " + g.study_waits())
 	await key(KEY_T); await _frames(6); await shot("p-study")
+	await key(KEY_T)
+	await run(10.0); hud = g.hud; hud._update_warnings(); await _frames(6)
+	must(str(hud._warn.get_meta("text")).contains("academy"), "the warnings say within ten seconds that the study waits: " + str(hud._warn.get_meta("text")))
+	main.menu.prefs.video.text = 2; await _frames(10); await shot("p-warn-big")
+	var low: float = (hud._warn.get_global_transform_with_canvas() * Rect2(Vector2.ZERO, hud._warn.size)).end.y
+	var bar: float = (hud._bar.get_global_transform_with_canvas() * Vector2.ZERO).y
+	must(low <= bar + 1, "with the largest text every warning ends above the bar (%d, bar %d)" % [low, bar])
+	main.menu.prefs.video.text = 0
+	# the second land: the deposits lie mirrored, and its replay code leads back to it
+	var one := Plan.make("new", 100, 1)
+	var two := Plan.make("new", 100, 2)
+	for i in 90: two.step()
+	must(one.ground != two.ground and two.ground[32 * Sim.W + Sim.W - 1 - 12] == one.ground[32 * Sim.W + 12], "a mirrored valley has its ore on the other side")
+	must(Plan.replay(Plan.code(two, "new")).state_hash() == two.state_hash(), "and its replay code leads to the same valley")
 
 func _recipe_places() -> Array:
 	var l: Array = []
