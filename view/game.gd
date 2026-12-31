@@ -1,4 +1,4 @@
-# One running valley: time, camera, tools. Everything the player does goes through sim.act().
+# One running valley: time, camera, tools. Everything the player does goes through act(): alone into sim.act(), in a match to the others first.
 extends Node
 const Data := preload("res://rules/data.gd")
 const Front := preload("res://rules/front.gd")
@@ -14,6 +14,7 @@ const KEYS := {KEY_1: Data.BELT, KEY_2: Data.ARM, KEY_3: Data.RIG, KEY_4: Data.G
 
 var main: Node
 var sim: Sim
+var match_: Node                                           # a match with others (view/match.gd), null = alone
 var start := "new"
 var map: Map
 var over: Node2D
@@ -68,6 +69,7 @@ func setup(main_: Node, sim_: Sim) -> void:
 	map = Map.new(); add_child(map); map.setup(sim, main.atlas.small, main.atlas.big)
 	over = Node2D.new(); add_child(over); over.draw.connect(_draw_over)
 	hud = Hud.new(); add_child(hud); hud.setup(self)
+	if match_: match_.applied.connect(_applied)
 	_autosave = sim.tick / (30 * 300)
 	_place_camera()
 
@@ -109,7 +111,8 @@ func _process(delta: float) -> void:
 	if frozen:
 		_place_camera(); map.refresh(false); over.queue_redraw()
 		return
-	if not paused and not ended and not main.busy():
+	if match_: _step_match(delta)
+	elif not paused and not ended and not main.busy():
 		acc += minf(delta, 0.1) * Data.STEPS * speed
 		var n := mini(int(acc), 16 if replay.is_empty() else 64)
 		acc -= int(acc)
@@ -133,10 +136,51 @@ func _process(delta: float) -> void:
 			cam += v.limit_length() * delta * 1100.0 / zoom; moved = true
 	_place_camera()
 	tile = Vector2i((to_world(get_viewport().get_mouse_position()) / T).floor())
+	if match_ and not hud.over_ui(): match_.work_at(tile, tool, delta)
 	map.mats.ground.set_shader_parameter("grid", 0.16 if tool > 0 or mode != "" else (0.05 if zoom > 0.6 else 0.0))
 	map.refresh(true)
 	_make_ghost()
 	over.queue_redraw()
+
+func _step_match(delta: float) -> void:                    # a match goes on whatever this player looks at: no pause, no menu stops it
+	var t := Time.get_ticks_usec()
+	var n: int = match_.pump(delta)
+	var far: bool = match_.far()
+	map.visible = not far; over.visible = not far          # catching up is work enough
+	if far: sim.events.clear(); return
+	if n > 0:
+		var ms := (Time.get_ticks_usec() - t) / 1000.0 / n
+		step_ms = lerpf(step_ms, ms, 0.05); step_max = maxf(step_max * 0.995, ms)
+		_events()
+	if match_.repaired: match_.repaired = false; hud.toast("The devices did not agree, the match was read again", Look.WARM)
+	if match_.coop.over() and not ended: ended = true; hud.show_end()        # it happened while this player was away
+	map.back = (1.0 - match_.net.alpha()) * match_.coop.pace() if not ended else 0.0
+	map.clock += delta * (0.0 if main.calm else 1.0)
+
+func _applied(slot: int, d: Variant, r: Dictionary) -> void:      # an order of anybody has been carried out, or refused
+	if d is int or not d is Dictionary: return
+	var op: String = d.op
+	var name_: String = match_.name_of(slot)
+	var mine: bool = slot == match_.me()
+	if mine:
+		_ghost_key = ""
+		var why: String = r.why % match_.name_of(r.who) if r.who >= 0 else r.why
+		if why != "": hud.toast(why, Look.DANGER if r.n == 0 else Look.WARM)
+		if r.n > 0 and op in ["build", "remove", "set", "turn", "undo", "redo", "research"]: main.sound.play({"build": "place", "turn": "place", "redo": "place", "set": "click", "research": "click"}.get(op, "remove"))
+		elif why != "": main.sound.play("no")
+	if r.n == 0: return
+	match op:
+		"research":
+			var t: Array = Data.TECH[d.id]
+			hud.toast(("You have bought: %s" if t[3] > 0 else "The academy studies: %s") % t[0] if mine else ("%s has bought: %s" if t[3] > 0 else "%s has the academy study: %s") % [name_, t[0]], match_.color_of(slot))
+		"pace":
+			var p: int = match_.coop.pace()
+			if d.v > 1: hud.toast("%s for %dx%s" % ["You ask" if mine else name_ + " asks", d.v, ": all agree, %dx" % p if p > 1 else ", it starts when all ask for it"], match_.color_of(slot))
+			else: hud.toast("Normal speed" if mine else "%s wants the normal speed" % name_, match_.color_of(slot))
+		"leave": hud.toast("%s has left. You go on with the valley" % name_, match_.color_of(slot))
+		"gone": hud.toast("%s has lost the connection. You go on with the valley" % match_.name_of(d.s), match_.color_of(d.s))
+		"here": hud.toast("%s is back" % name_, match_.color_of(slot))
+	hud.time_changed()
 
 func _orders() -> bool:                                    # the recorded orders of this step; false at the end of the recording
 	var l: Array = replay[3]
@@ -160,10 +204,14 @@ func _events() -> void:
 
 func act(a: Dictionary, sound := "place") -> Dictionary:
 	if not replay.is_empty(): return {"ok": false, "n": 0, "why": ""}
+	_ghost_key = ""; fresh = Vector2i(-1, -1)
+	if match_:                                             # it happens when it comes back, see _applied
+		var on: bool = match_.send(a)
+		if not on: hud.toast("No connection, wait a moment", Look.WARM); main.sound.play("no")
+		return {"ok": on, "n": 0, "why": "", "sent": on}
 	var r := sim.act(a)
 	if r.n > 0: main.sound.play(sound)
 	elif r.why != "": hud.toast(r.why, Look.DANGER); main.sound.play("no")
-	_ghost_key = ""; fresh = Vector2i(-1, -1)
 	return r
 
 func take(type: int) -> void:
@@ -340,7 +388,7 @@ func _release(e: InputEventMouseButton) -> void:
 		hud.toast("Drag from the entrance to the exit, up to 5 tiles away" if tile == from else ghost_why, Look.WARM); main.sound.play("no"); from = Vector2i(-1, -1)
 	elif tool > 0:
 		var r := act({"op": "build", "l": ghost}); from = Vector2i(-1, -1)
-		if r.n > 0: fresh = tile
+		if r.n > 0 or r.has("sent"): fresh = tile
 
 func _belt_leg() -> void:                                  # one click in pen mode
 	_ghost_key = ""; _make_ghost()
@@ -383,7 +431,8 @@ func _turn() -> void:
 	elif tool > 0: dir = (dir + 1) & 3
 	elif sim.inside(tile.x, tile.y):                       # turn what is under the pointer
 		var id := sim.occ[tile.y * Sim.W + tile.x]
-		if id > 0 and sim.e_type[id] <= Data.GROVE:
+		if id > 0 and sim.e_type[id] <= Data.GROVE and match_: act({"op": "turn", "x": tile.x, "y": tile.y})
+		elif id > 0 and sim.e_type[id] <= Data.GROVE:
 			var l := [sim.e_type[id], sim.e_x[id], sim.e_y[id], (sim.e_dir[id] + 1) & 3, sim.e_opt[id]]
 			if not sim.is_belt(id): sim.act({"op": "remove", "r": [l[1], l[2], l[1], l[2]]})
 			act({"op": "build", "l": l})
@@ -418,8 +467,8 @@ func _key(e: InputEventKey) -> void:
 		KEY_P: hud.toggle("stats")
 		KEY_L: hud.toggle("letters")
 		KEY_SPACE, KEY_PAUSE: set_paused(not paused)
-		KEY_PLUS, KEY_EQUAL, KEY_KP_ADD: set_speed(speed * 2)
-		KEY_MINUS, KEY_KP_SUBTRACT: set_speed(speed / 2)
+		KEY_PLUS, KEY_EQUAL, KEY_KP_ADD: set_speed((match_.wish() if match_ else speed) * 2)
+		KEY_MINUS, KEY_KP_SUBTRACT: set_speed((match_.wish() if match_ else speed) / 2)
 		KEY_F1: hud.toggle("tune")
 		KEY_F3: hud.toggle("times")
 		_:
@@ -428,9 +477,13 @@ func _key(e: InputEventKey) -> void:
 				else: take(KEYS[e.keycode])
 
 func set_speed(v: int) -> void:
+	if match_:                                             # a wish: all have to ask for it
+		if match_.me() >= 0: act({"op": "pace", "v": 1 if v < 2 else 2 if v < 4 else 4})
+		hud.time_changed(); return
 	speed = clampi(v, 1, 4 if replay.is_empty() else 32); paused = false; hud.time_changed()
 
 func set_paused(v: bool) -> void:
+	if match_: hud.toast("A match with others has no pause"); return
 	paused = v; hud.time_changed()
 
 # ---------- what lies over the valley ----------
@@ -444,6 +497,7 @@ func _draw_over() -> void:
 	if h.size.x > 0:
 		var g := 6.0 + 4.0 * sin(map.clock * 3.0)
 		over.draw_rect(Rect2(h.position * T, h.size * T).grow(g), Color(Look.GOLD, 0.9), false, 3.0 / zoom)
+	if match_: _draw_match()
 	if hud.over_ui(): return
 	if (mode == "remove" or mode == "copy" or mode == "cut" or button == 2):
 		var a := from if from.x >= 0 else tile
@@ -470,6 +524,35 @@ func _draw_over() -> void:
 		var s := Data.size_of(type, ghost[i + 3])
 		over.draw_rect(Rect2(ghost[i + 1] * T, ghost[i + 2] * T, s.x * T, s.y * T), Color(Look.DANGER if bad else Look.GOLD if warn else Look.OK, 0.9), false, (3.0 if warn else 1.5) / zoom)
 		if type == Data.ARM: _draw_reach(ghost[i + 1], ghost[i + 2], ghost[i + 3])
+
+func _draw_match() -> void:                                # my orders that are not back yet, and where the others work
+	var blink := 0.45 + 0.15 * sin(map.clock * 9.0)
+	for a: Array in match_.sent:
+		var d: Dictionary = a[1]
+		if d.op == "build":
+			for i in range(0, d.l.size(), 5):
+				var s := Data.size_of(d.l[i], d.l[i + 3])
+				map.picture(over, d.l[i], d.l[i + 1], d.l[i + 2], d.l[i + 3], d.l[i + 4] if d.l[i] >= Data.KILN else 0, Color(1, 1, 1, blink))
+				over.draw_rect(Rect2(d.l[i + 1] * T, d.l[i + 2] * T, s.x * T, s.y * T), Color(Look.ACCENT, blink), false, 1.5 / zoom)
+		elif d.op == "remove":
+			var p := Vector2(mini(d.r[0], d.r[2]), mini(d.r[1], d.r[3]))
+			over.draw_rect(Rect2(p * T, (Vector2(absi(d.r[2] - d.r[0]), absi(d.r[3] - d.r[1])) + Vector2.ONE) * T), Color(Look.DANGER, blink * 0.5))
+	var font := ThemeDB.fallback_font
+	for s in match_.coop.seats:
+		var p: Vector2 = match_.place_of(s)
+		if s == match_.me() or p.x < 0 or match_.coop.here[s] == 0: continue
+		var c: Color = match_.color_of(s)
+		var k: float = main.ui_scale() / zoom              # the same size on the screen at every zoom
+		p *= T
+		over.draw_arc(p, 9.0 * k, 0, TAU, 24, Look.INK, 5.0 * k, true); over.draw_arc(p, 9.0 * k, 0, TAU, 24, c, 3.0 * k, true); over.draw_circle(p, 2.5 * k, c)
+		var hand: int = match_.coop.spot[s] / Sim.N
+		var fs := Look.fs(15)
+		var wide := font.get_string_size(match_.name_of(s), HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x + (26.0 if hand > 0 else 0.0)
+		over.draw_set_transform(p + Vector2(14, -14) * k, 0.0, Vector2(k, k))
+		over.draw_rect(Rect2(0, -fs - 4, wide + 12, fs + 10), Color(Look.BG2, 0.85)); over.draw_rect(Rect2(0, -fs - 4, 3, fs + 10), c)
+		over.draw_string(font, Vector2(8, 0), match_.name_of(s), HORIZONTAL_ALIGNMENT_LEFT, -1, fs, c)
+		if hand > 0: over.draw_texture_rect_region(map.atlas, Rect2(wide - 14, -fs - 2, 22, 22), Map.small_cell(32 + hand))
+		over.draw_set_transform(Vector2.ZERO)
 
 func _draw_reach(x: int, y: int, d: int) -> void:          # where an arm takes and where it puts
 	var a := Vector2(x + 0.5, y + 0.5)

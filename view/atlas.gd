@@ -19,6 +19,7 @@ func make() -> void:
 			Look.building(ci, t, Map.big_cell(t).position, 192.0 / maxi(s.x, s.y)))
 
 func _shot(size: Vector2i, paint: Callable) -> ImageTexture:
+	if DisplayServer.get_name() == "headless": return ImageTexture.create_from_image(Image.create_empty(size.x, size.y, false, Image.FORMAT_RGBA8))      # tests without a screen: nothing is drawn there
 	var v := SubViewport.new()
 	v.size = size; v.transparent_bg = true; v.render_target_update_mode = SubViewport.UPDATE_ONCE
 	var n := Node2D.new()

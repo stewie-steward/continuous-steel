@@ -71,6 +71,8 @@ var _folded := false                                       # for fingers: the gu
 var _chip: Button
 var _hide: Button
 var _recipes := false                                      # the box over the bar shows recipes
+var _names := {}                                           # in a match: the buttons of the others, by player
+var _votes: Label                                          # and who asks for another speed
 
 const TOUCH_WORDS: Array = [["WASD or drag the ground, the wheel zooms", "drag the ground with a finger, two fingers zoom"], ["Press 0 and put", "Take the water wheel from the bar and put"],
 	["press 3 and put an ore rig", "take the ore rig and put it"], ["Press 1 and drag", "Take the belt and drag"], ["P shows what you make, V what your machines wait for, T new weapons.", "Numbers shows what you make, Waits what your machines wait for, Research new weapons."],
@@ -176,7 +178,8 @@ func _make_state() -> PanelContainer:
 	var v := VBoxContainer.new(); p.add_child(v)
 	var h := HBoxContainer.new(); h.add_theme_constant_override("separation", 4); v.add_child(h)
 	for i in (5 if replaying() else 4):
-		var b := Look.button(["II", "1x", "2x", "4x", "16x"][i], _time_button.bind(i), "Pause (Space)" if i == 0 else "Speed (+ and -)")
+		if i == 0 and game.match_: continue                # nobody can stop a match
+		var b := Look.button(["II", "1x", "2x", "4x", "16x"][i], _time_button.bind(i), "Pause (Space)" if i == 0 else "Speed (+ and -)" if game.match_ == null else "Ask for this speed. It counts when all have asked for it (+ and -)")
 		b.toggle_mode = true; b.custom_minimum_size = Vector2(56, 56) if fingers() else Vector2(42, 32); h.add_child(b); _speed.append(b)
 	_clock = Look.label("0:00", 17); _clock.size_flags_horizontal = Control.SIZE_EXPAND_FILL; _clock.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT; h.add_child(_clock)
 	if replaying():
@@ -184,6 +187,7 @@ func _make_state() -> PanelContainer:
 		_replay_say = Look.label("", 17, Look.WARM); _replay_say.size_flags_horizontal = Control.SIZE_EXPAND_FILL; r.add_child(_replay_say)
 		var leave := Look.button("Leave", func() -> void: game.main.show_main(), "Back to the main menu (Esc)")
 		leave.custom_minimum_size = Vector2(70, 56 if fingers() else 32); r.add_child(leave)
+	if game.match_: _make_names(v)
 	_wagon = Look.label("", 15, Look.GOLD); v.add_child(_wagon)
 	_steel = Look.label("", 15); v.add_child(_steel)
 	_power = Look.label("", 15); v.add_child(_power)
@@ -191,6 +195,31 @@ func _make_state() -> PanelContainer:
 	_goal.gui_input.connect(func(e: InputEvent) -> void:
 		if fingers() and e is InputEventMouseButton and e.pressed: explain(_goal.tooltip_text))
 	return p
+
+func _make_names(v: VBoxContainer) -> void:                # the others: a touch on a name shows where he works
+	_names.clear()
+	var h := HBoxContainer.new(); h.add_theme_constant_override("separation", 4); v.add_child(h)
+	for s: int in game.match_.coop.seats:
+		if s == game.match_.me(): continue
+		var b := Look.button(game.match_.name_of(s), func() -> void:
+			var p: Vector2 = game.match_.place_of(s)
+			if p.x >= 0: game.look_at_tile(p.x, p.y)
+			else: toast("%s has not begun yet" % game.match_.name_of(s)), "Show where %s works" % game.match_.name_of(s))
+		b.clip_text = true; b.size_flags_horizontal = Control.SIZE_EXPAND_FILL; b.custom_minimum_size = Vector2(56, 56) if fingers() else Vector2(42, 32)
+		b.add_theme_font_size_override("font_size", Look.fs(14)); h.add_child(b); _names[s] = b
+		for c in ["font_color", "font_hover_color", "font_pressed_color"]: b.add_theme_color_override(c, game.match_.color_of(s))
+	_votes = Look.label("", 14, Look.MUTED); _votes.visible = false; v.add_child(_votes)
+
+func _update_names() -> void:
+	var c: RefCounted = game.match_.coop
+	var ask: Array[String] = []
+	for s: int in c.seats:
+		if c.here[s] == 1 and c.wish[s] > 1: ask.append("you" if s == game.match_.me() else game.match_.name_of(s))
+		if _names.has(s): _names[s].modulate.a = 1.0 if c.here[s] == 1 and game.match_.net.online[s] else 0.4
+	for i in _speed.size(): _speed[i].set_pressed_no_signal([1, 2, 4][i] == game.match_.wish())
+	_votes.visible = ask.size() > 0
+	if fingers(): _goal.visible = false; _power.visible = game.sim.power < 1000 or not _votes.visible        # the bar needs the room
+	_votes.text = "All play at %dx" % c.pace() if c.pace() > 1 else "Faster: %d of %d ask (%s)" % [ask.size(), c.present(), ", ".join(ask)]
 
 func _time_button(i: int) -> void:
 	if i == 0: game.set_paused(not game.paused)
@@ -204,11 +233,11 @@ func _make_bar() -> void:
 	var touch := fingers()
 	_tip = PanelContainer.new(); _tip.mouse_filter = Control.MOUSE_FILTER_IGNORE; root.add_child(_tip)         # only its buttons take clicks, the ground under it stays free
 	_bar = BoxContainer.new(); _bar.vertical = touch; _bar.add_theme_constant_override("separation", 5); _bar.mouse_filter = Control.MOUSE_FILTER_IGNORE; root.add_child(_bar)
-	var actions: BoxContainer = _bar                       # for fingers: two rows, the actions above the buildings
-	var builds: BoxContainer = _bar
+	var actions: Container = _bar                          # for fingers: two rows, the actions above the buildings
+	var builds: Container = _bar
 	if touch:
 		for i in 2:
-			var row := HBoxContainer.new(); row.add_theme_constant_override("separation", 5); row.mouse_filter = Control.MOUSE_FILTER_IGNORE; row.alignment = BoxContainer.ALIGNMENT_CENTER; _bar.add_child(row)
+			var row := HFlowContainer.new(); row.add_theme_constant_override("h_separation", 5); row.add_theme_constant_override("v_separation", 5); row.mouse_filter = Control.MOUSE_FILTER_IGNORE; row.alignment = FlowContainer.ALIGNMENT_CENTER; _bar.add_child(row)
 			if i == 0: actions = row
 			else: builds = row
 	var side := 56 if touch else 62
@@ -230,7 +259,7 @@ func _make_bar() -> void:
 			["Research", "T", func() -> void: toggle("research"), "What the academy studies", true],
 			["Numbers", "P", func() -> void: toggle("stats"), "Made and used per item", true],
 			["Letters", "L", func() -> void: toggle("letters"), "Letters from the passes", true],
-			["Menu", "Esc", func() -> void: game.main.pause_menu(), "Pause, save, settings", false]]
+			["Menu", "Esc", func() -> void: game.main.pause_menu(), "Pause, save, settings" if game.match_ == null else "Settings, leave the match", false]]
 	if touch:
 		list = [["Turn", "R", func() -> void: game._turn(); game._ghost_key = "", "Turn", false], ["Done", "Esc", func() -> void: game.done(), "Put the tool away or close a window", true]] + list
 		list.insert(4, ["Cut", "Ctrl X", func() -> void: game.set_mode("cut"), "Cut an area", false])
@@ -268,6 +297,13 @@ func _layout() -> void:
 		_left.position = Vector2(12, 12)
 		strip.position = Vector2(288, 12); strip.size = Vector2(w - 300, Strip.TALL)
 		_hint_text.custom_minimum_size.x = 236
+	if touch:                                              # a phone held upright: the rows break instead of becoming too small to hit
+		var need := 0.0
+		for row in _bar.get_children():
+			var long := -5.0
+			for b: Control in row.get_children(): long += b.get_combined_minimum_size().x + 5.0 if b.visible else 0.0
+			need = maxf(need, long)
+		_bar.custom_minimum_size.x = ceilf(need) if w - 16 >= need * 0.8 else w - 16
 	_bar.reset_size()
 	var k := minf(1.0, (w - 16) / _bar.size.x)             # large texts: the bar shrinks until all of it fits
 	_bar.scale = Vector2(k, k); _bar.position = Vector2((w - _bar.size.x * k) / 2, h - (6 if touch else 12) - _bar.size.y * k)
@@ -332,6 +368,7 @@ func _update_state() -> void:
 	_power.text = "Power %d of %d kW%s" % [s.demand, s.supply, "" if s.power >= 1000 else ": all at %d%%" % (s.power / 10)]
 	_power.add_theme_color_override("font_color", Look.DANGER if s.power < 1000 else Look.TEXT)
 	_goal.text = "To win: 2 fortresses, taken %d" % s.front.fallen()
+	if game.match_: _update_names()
 	if replaying(): _replay_say.text = "REPLAY %s of %s" % [Strip.clock(s.tick / 30), Strip.clock(game.replay[2] / 30)]
 	for t: int in _bar_buttons: _bar_buttons[t].modulate.a = 1.0 if s.has_tech(Data.BUILD[t][5]) else 0.35
 	if _times.visible:
@@ -340,6 +377,7 @@ func _update_state() -> void:
 		_times.text = "%d pictures a second, one step %.2f ms (most %.2f), %d items on belts, %d machines, %d arms, %d pieces of belt" % [Engine.get_frames_per_second(), game.step_ms, game.step_max, items, s.mach.size(), s.arm.size(), s.pc]
 
 func time_changed() -> void:
+	if game.match_: _update_names(); return
 	for i in _speed.size(): _speed[i].set_pressed_no_signal(game.paused if i == 0 else (not game.paused and game.speed == [1, 2, 4, 16][i - 1]))
 
 # ---------- tools and selection ----------
@@ -426,9 +464,11 @@ func picked_changed() -> void:
 	if type != Data.STORE and type != Data.DOCK and not replaying():
 		v.add_child(Look.button("Remove", func() -> void: game.act({"op": "remove", "r": [x, y, x, y]}, "remove"); game.picked = 0; picked_changed()))
 	_thick(_pick)
+	var opt := s.e_opt[id]
 	_pick_live = func() -> void:
 		if game.sim.occ[y * Sim.W + x] != id or game.sim.e_type[id] != type:
 			game.picked = 0; picked_changed(); return
+		if game.sim.e_opt[id] != opt: picked_changed(); return        # set by somebody else, or my order came back
 		state.text = describe(id, true)
 	_pick_live.call()
 
@@ -659,6 +699,7 @@ func close_top() -> bool:
 	return false
 
 func toggle(n: String) -> void:
+	if n == "tune" and game.match_: return
 	game.main.sound.play("click")
 	if n == "times": _times.visible = not _times.visible; return
 	if _windows.has(n): _windows[n].queue_free(); _windows.erase(n); return

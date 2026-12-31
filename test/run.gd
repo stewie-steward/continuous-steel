@@ -5,6 +5,7 @@ const Front := preload("res://rules/front.gd")
 const Rng := preload("res://rules/rng.gd")
 const Sim := preload("res://rules/sim.gd")
 const Plan := preload("res://rules/plan.gd")
+const Coop := preload("res://test/coop.gd")
 
 var bad := 0
 func say(ok: bool, text: String) -> void:
@@ -26,6 +27,7 @@ func _init() -> void:
 	wild()
 	saving()
 	letters()
+	var c := Coop.new(); c.t = self; c.all()
 	print("%d failed" % bad if bad else "all rule tests passed")
 	quit(1 if bad else 0)
 

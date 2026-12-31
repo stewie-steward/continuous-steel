@@ -8,6 +8,7 @@ const Look := preload("res://view/look.gd")
 const Atlas := preload("res://view/atlas.gd")
 const Sound := preload("res://view/sound.gd")
 const Game := preload("res://view/game.gd")
+const Match := preload("res://view/match.gd")
 const Hud := preload("res://view/hud.gd")
 const Strip := preload("res://view/strip.gd")
 const Assets := preload("res://view/assets.gd")
@@ -24,6 +25,7 @@ var theme: Theme
 var atlas: Atlas
 var sound: Sound
 var game: Game
+var match_: Match                                          # a match with others from the play hub, else null
 var menu := Menu.new()                                     # the shared menu of the family (menu/)
 var held := false                                          # a valley waits behind the main menu
 var land := 1                                              # which ground a new valley has: 1 as always, 2 mirrored
@@ -78,6 +80,7 @@ func _ready() -> void:
 		var d: Node = load("res://test/drive.gd").new(); d.main = self; add_child(d)
 	elif demo == "scene": demo_scene()
 	elif demo != "": show_sheet(Callable())
+	elif Match.Net.match_id() != "": join_match(Match.Net.match_id())
 	else: show_main()
 
 func _prefs() -> void:
@@ -118,6 +121,7 @@ func busy() -> bool: return menu.page != "" or _sheet != null or demo == "scene"
 func _process(_d: float) -> void:
 	var on := menu.page != "" or _sheet != null
 	if _shade.visible != on or on: _shade.visible = on; _shade.queue_redraw()
+	if match_: _match_page()
 
 # ---------- what this game puts into the menu ----------
 
@@ -127,6 +131,7 @@ func _entries() -> Dictionary:
 		"version": Data.VERSION,
 		"art": _art,
 		"in_match": func() -> bool: return game != null and not held,
+		"multiplayer": true,
 		"can_continue": func() -> bool: return held or not saves().is_empty(),
 		"continue": _continue,
 		"play_hint": "Your forges decide the war: keep three passes alive",
@@ -216,11 +221,14 @@ func start(kind: String, sim: Sim = null) -> void:
 func _open(sim: Sim, kind: String, replay: Array = [], done := 0) -> void:
 	_close_game()
 	menu.close()
-	game = Game.new(); game.start = kind; game.replay = replay; game.replay_at = done; add_child(game); game.setup(self, sim)
+	game = Game.new(); game.match_ = match_; game.start = kind; game.replay = replay; game.replay_at = done; add_child(game); game.setup(self, sim)
 	game.look_at_tile(46, 32); game.zoom = 0.62 * ui_scale() / menu.prefs.text_scale() * (0.85 if touch_on else 1.0)
 
 func pause_menu() -> void:
 	if game == null or not game.replay.is_empty() or game.ended or menu.page != "": return
+	if match_:                                             # nothing stops: only settings, or leaving
+		menu.show_leave("The others go on with the valley. You can come back while they play." if match_.others() > 0 else "You are the last one here: the valley ends with you.", match_.leave)
+		return
 	game.set_paused(true)
 	menu.show_pause()
 
@@ -234,6 +242,7 @@ func resume() -> void:
 	if game: game.set_paused(false)
 
 func _restart() -> void:
+	if match_: return
 	var kind: String = game.start if game and game.start != "loaded" else "new"
 	menu.confirm("RESTART?", "The valley begins again, what was built is lost.", func() -> void: start(kind), func() -> void: menu.show_pause())
 
@@ -249,7 +258,8 @@ func _game_rows(_m: Menu) -> void:
 		_write_settings(), "The guide through the first steps of a new valley.")
 
 func _general_rows(_m: Menu) -> void:
-	var live := game != null and not held and game.replay.is_empty()
+	var live := game != null and not held and game.replay.is_empty() and match_ == null
+	if match_: menu.items[-1].dead = true                  # RESTART
 	var tool_ := func(n: String) -> void:
 		resume(); game.hud.toggle(n)
 	menu.add(Row.BUTTON, "TUNING SLIDERS", tool_.bind("tune"), "Speed, enemy, wagons and belts, for testing. A game with other numbers is not listed.").dead = not live
@@ -365,6 +375,7 @@ func load_page(from_game: bool) -> void:
 # ---------- replays ----------
 
 func _check_code(text: String) -> Dictionary:
+	if match_: return {"err": "NOT IN A MATCH WITH OTHERS"}
 	var a := Plan.read(text)
 	if a.is_empty():
 		if text == "": return {"err": "NOTHING TO PASTE"}
@@ -415,6 +426,7 @@ func _write_score() -> void:
 		"code": Plan.code(s, kind, name_), "v": Data.VERSION})
 
 func end_screen() -> void:
+	if match_: _match_end(); return
 	var again := not game.replay.is_empty()
 	if not again: _write_score()
 	var cols := 2 if menu.big() else 1
@@ -464,6 +476,61 @@ func _lack(s: Sim, p: int) -> String:
 	if s.front.mix_at(p, s.front.t, 1) >= 40 and s.front.st[p * Front.SIZE + Front.S + Front.BREAKER] < 1000: l.append("shieldbreakers against armour")
 	if s.front.mix_at(p, s.front.t, 2) >= 25 and s.front.st[p * Front.SIZE + Front.S + Front.LANTERN] < 1000: l.append("lanterns against shinobi")
 	return ", ".join(l) if l.size() > 0 else "more of everything, he had grown too strong"
+
+# ---------- a match with others ----------
+
+func join_match(id: String) -> void:
+	match_ = Match.new(); match_.args = args; add_child(match_)
+	match_.began.connect(func() -> void:
+		_open(match_.coop.sim, match_.coop.start)
+		_wait_for = "")
+	match_.net.finished.connect(func(_r: Variant) -> void: _closed = true)
+	if args.has("mp-robot"):                               # a test: plays by itself and quits
+		Engine.max_fps = 30
+		get_tree().create_timer(maxf(1.0, float(args["mp-robot"]))).timeout.connect(get_tree().quit)
+	match_.begin(id)
+
+var _wait_for := ""                                        # what the page says that is open because of the connection
+var _wait_t := 0.0
+var _closed := false                                       # the server has closed the match
+
+func _match_page() -> void:                                # waiting, catching up, connection lost: a page over the valley
+	var net: Node = match_.net
+	var now := Time.get_ticks_msec() / 1000.0
+	if net.state != "lost": _wait_t = now
+	var title := ""
+	var text := ""
+	match net.state:
+		"connecting": title = "CONNECTING"
+		"waiting":
+			var l: Array[String] = []
+			for s in net.online.size():
+				if not net.online[s]: l.append(match_.name_of(s))
+			title = "WAITING FOR THE OTHERS"; text = "%s still loading." % (", ".join(l) + (" is" if l.size() == 1 else " are")) if l.size() > 0 else "All are here."
+		"lost": if now - _wait_t > 1.5: title = "CONNECTION LOST"; text = "Trying again. The others play on."
+		"failed": title = "NO MATCH"; text = net.message
+		"running": if match_.far(): title = "CATCHING UP"; text = "%d of %d minutes" % [match_.played / 1800, (match_.played / 30 + int(net.behind())) / 60]
+		"ended": if _closed and not match_.far() and game and not game.ended: title = "THE MATCH IS CLOSED"; text = "Everybody has left, or it ran for too long."
+	if title + text == _wait_for: return
+	if title != "" and menu.page == "wait" and _wait_for.begins_with(title) and menu.items.size() > 1 and text != "": menu.items[0].text = text; menu.items[0].queue_redraw()
+	elif title != "": menu.show_wait(title, text, match_.leave)
+	elif menu.page == "wait": menu.close()
+	_wait_for = title + text
+
+func _match_end() -> void:                                 # the war is over: the same page for everybody
+	var s := game.sim
+	var won := s.won > 0
+	match_.net.end({"won": won, "t": s.tick / 30})
+	var rows: Array = [["Your war took", Strip.clock(s.tick / 30)]]
+	if s.front.lost >= 0: rows.append(["He came over", Data.PASS_NAME[s.front.where]])
+	for g in Front.GOODS:
+		var n := 0
+		for p in 3: n += s.front.spent[p * Front.GOODS + g] / 1000
+		if n > 0 and rows.size() < 6: rows.append(["Used at the passes", "%d %s" % [n, Hud.GOODS_NAME[g]]])
+	for i in match_.coop.seats:
+		var d: PackedInt32Array = match_.coop.did[i]
+		rows.append([match_.name_of(i), "%d built, %d removed, %s" % [d[0], d[1], "1 study" if d[2] == 1 else "%d studies" % d[2]]])
+	menu.show_result("THE PASSES ARE OURS" if won else "THE ENEMY IS IN THE VALLEY", rows, match_.net.back_to_hub)
 
 # ---------- the asset sheet and the demo scene ----------
 

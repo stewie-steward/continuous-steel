@@ -123,11 +123,12 @@ func _draw() -> void:
 		var w := r.size.x - 24
 		draw_string(font, Vector2(x, 21), Data.PASS_NAME[p], HORIZONTAL_ALIGNMENT_LEFT, -1, Look.fs(17), Look.TEXT)
 		var why := reason(p)
+		var small := w < 220.0                                 # a phone held upright: name, line, numbers, and below them how it stands
 		var taken := font.get_string_size(Data.PASS_NAME[p], HORIZONTAL_ALIGNMENT_LEFT, -1, Look.fs(17)).x + 10
 		if font.get_string_size(why[0], HORIZONTAL_ALIGNMENT_LEFT, -1, Look.fs(14)).x > w - taken: why = [why[0].replace("falls back: ", "").replace(", needs", ": needs"), why[1]]     # no room: the reason alone
 		if font.get_string_size(why[0], HORIZONTAL_ALIGNMENT_LEFT, -1, Look.fs(14)).x > w - taken: why = [why[0].get_slice(":", 0), why[1]]
-		draw_string(font, Vector2(x, 21), why[0], HORIZONTAL_ALIGNMENT_RIGHT, w, Look.fs(14), why[1])
-		if _convoys > 0:
+		if not small: draw_string(font, Vector2(x, 21), why[0], HORIZONTAL_ALIGNMENT_RIGHT, w, Look.fs(14), why[1])
+		if _convoys > 0 and not small:
 			var moved := f.st[o] / 1000 - at_wagon[p]
 			var nx := x + font.get_string_size(Data.PASS_NAME[p], HORIZONTAL_ALIGNMENT_LEFT, -1, Look.fs(17)).x + 10
 			var free_ := x + w - 12 - nx - font.get_string_size(why[0], HORIZONTAL_ALIGNMENT_LEFT, -1, Look.fs(14)).x
@@ -163,11 +164,11 @@ func _draw() -> void:
 		# what the enemy sends
 		var tx := x
 		for k in 3:
-			var t := "%s %d%%" % [SHORT[k], f.mix_at(p, f.t, k)]
+			var t := "%d%%" % f.mix_at(p, f.t, k) if small else "%s %d%%" % [SHORT[k], f.mix_at(p, f.t, k)]
 			draw_string(font, Vector2(tx, 66), t, HORIZONTAL_ALIGNMENT_LEFT, -1, Look.fs(13), MIX_COLOR[k])
 			tx += font.get_string_size(t, HORIZONTAL_ALIGNMENT_LEFT, -1, Look.fs(13)).x + 10
 		var left := 720 - f.t % 720
-		if left <= 300 and f.t + left >= 2880:
+		if left <= 300 and f.t + left >= 2880 and not small:
 			var k := _main_change(p, left)
 			if k >= 0: draw_string(font, Vector2(x, 66), "in %s: %s %d%%" % [clock(left), SHORT[k], f.mix_at(p, f.t + left, k)], HORIZONTAL_ALIGNMENT_RIGHT, w, Look.fs(13), Look.WARM)
 		# depot
@@ -175,24 +176,25 @@ func _draw() -> void:
 		for g in GOODS:
 			if s.has_tech(Data.RECIPES[Front.ITEM_OF[g]][4]) or f.st[o + Front.S + g] > 0: shown.append(g)
 		var cx := x
-		for i in shown.size():
+		var pic := 18.0 if small else 23.0
+		for i in mini(shown.size(), 3) if small else shown.size():
 			var g := shown[i]
-			var cw: float = w / 5.0 * [1.4, 1.15, 0.9, 0.85, 0.7][GOODS.find(g)]
+			var cw: float = w / 5.0 * [1.4, 1.15, 0.9, 0.85, 0.7][GOODS.find(g)] if not small else w / mini(shown.size(), 3)
 			var n := f.st[o + Front.S + g] / 1000
 			var ml := minutes_left(p, g) if g != Front.LANTERN else 999.0
 			var c := Look.DANGER if n < 1 or ml < 2 else (Look.WARM if ml < 5 else Look.OK)
-			draw_texture_rect_region(atlas, Rect2(cx, 74, 23, 23), Map.small_cell(Front.ITEM_OF[g]))
-			draw_string(font, Vector2(cx + 25, 91), str(n), HORIZONTAL_ALIGNMENT_LEFT, -1, Look.fs(15), Look.TEXT if c == Look.OK else c)
+			draw_texture_rect_region(atlas, Rect2(cx, 97 - pic, pic, pic), Map.small_cell(Front.ITEM_OF[g]))
+			draw_string(font, Vector2(cx + pic + 2, 91), str(n), HORIZONTAL_ALIGNMENT_LEFT, -1, Look.fs(15), Look.TEXT if c == Look.OK else c)
 			var d := s.dock[p * Front.GOODS + g] + s.way[p * Front.GOODS + g]
-			var nx := 27 + font.get_string_size(str(n), HORIZONTAL_ALIGNMENT_LEFT, -1, Look.fs(15)).x
+			var nx := pic + 4 + font.get_string_size(str(n), HORIZONTAL_ALIGNMENT_LEFT, -1, Look.fs(15)).x
 			if d > 0 and nx + font.get_string_size("+%d" % d, HORIZONTAL_ALIGNMENT_LEFT, -1, Look.fs(12)).x < cw - 3: draw_string(font, Vector2(cx + nx, 91), "+%d" % d, HORIZONTAL_ALIGNMENT_LEFT, -1, Look.fs(12), Look.GOLD)
 			draw_rect(Rect2(cx, 101, cw - 10, 5), Color(Look.BG2, 0.9)); draw_rect(Rect2(cx, 101, (cw - 10) * n / float(Front.CAP[g]), 5), c)
 			if EAGER.has(g):                               # the mark from which on the pass attacks
 				var mx: float = cx + (cw - 10) * EAGER[g] / float(Front.CAP[g])
 				draw_rect(Rect2(mx - 2, 98, 4, 11), Look.INK); draw_rect(Rect2(mx - 1, 99, 2, 9), Look.OK if n > EAGER[g] else Look.TEXT)
 			cx += cw
-		var tip := advice(p)
-		draw_string(font, Vector2(x, 125), tip[0], HORIZONTAL_ALIGNMENT_LEFT, -1, Look.fs(13), tip[1])
+		var tip := why if small else advice(p)
+		draw_string(font, Vector2(x, 125), tip[0], HORIZONTAL_ALIGNMENT_LEFT, w + 8 if small else -1.0, Look.fs(13), tip[1])
 
 static func clock(s: int) -> String: return "%d:%02d" % [s / 60, s % 60]
 

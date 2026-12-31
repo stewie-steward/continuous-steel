@@ -26,6 +26,15 @@ Touch controls are built into the browser version. The menu has a leaderboard an
 | V, T, P, L | what does it wait for, research, numbers, letters |
 | Space, +, - | pause, faster, slower |
 
+## Multiplayer
+Two to four players share one valley through a play hub (Join and Host in the menu). Whoever opens the room chooses the start (new valley, minute 30, minute 60), the strength of the enemy and the land.
+
+- The factory, the jewel steel, research and letters belong to everybody. Undo takes back only your own steps.
+- You see where the others work and what they hold. A touch on a name takes you there.
+- There is no pause. 2x and 4x begin when everybody has asked for them and end when one takes it back.
+- The enemy grows faster with every player who is there.
+- Whoever leaves can come back while the others play on.
+
 ## Build
 Open the folder with Godot 4.8 (standard edition). Rules are in `rules/`, everything you see is in `view/`, tests are in `test/`.
 
