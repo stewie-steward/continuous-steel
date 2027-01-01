@@ -151,7 +151,30 @@ func _entries() -> Dictionary:
 		"audio": true,
 		"music": false,
 		"wipe": _wipe,
+		"cloud": {"id": "continuous-steel", "slots": _cloud_slots, "busy": func() -> bool: return game != null,
+			"score": func(e: Dictionary) -> Dictionary: return {"filters": {"difficulty": str(e.get("diff", "")), "start": str(e.get("kind", ""))}},
+			"filters": [["difficulty", "DIFFICULTY"], ["start", "START"]]},
 	}
+
+# the savegames the play server keeps for the player
+func _cloud_slots() -> Dictionary:
+	var out := {}
+	for s: String in ["1", "2", "3", "auto"]:
+		var p := _path(s)
+		out[s] = {"read": func() -> PackedByteArray: return FileAccess.get_file_as_bytes(p) if FileAccess.file_exists(p) else PackedByteArray(),
+			"write": func(b: PackedByteArray) -> void:
+				if b.is_empty(): DirAccess.remove_absolute(p)
+				else:
+					var f := FileAccess.open(p, FileAccess.WRITE)
+					if f != null: f.store_buffer(b)}
+	return out
+
+# leaving a valley or the program saves it, so that it can go on anywhere
+func _autosave() -> void:
+	if game and not game.ended and game.replay.is_empty() and not match_ and not test and demo == "": save_slot("auto", game.sim)
+
+func _notification(what: int) -> void:
+	if what in [NOTIFICATION_APPLICATION_FOCUS_OUT, NOTIFICATION_APPLICATION_PAUSED, NOTIFICATION_WM_CLOSE_REQUEST]: _autosave()
 
 func _art(ci: CanvasItem, on: String) -> void:
 	if on == "main":
@@ -177,6 +200,7 @@ func _close_game() -> void:
 func _to_main() -> void:
 	if game and not game.ended and game.replay.is_empty():
 		held = true; game.set_held(true)
+		_autosave()
 		menu.show_main(1)
 	else:
 		_close_game()
@@ -507,7 +531,9 @@ func _match_page() -> void:                                # waiting, catching u
 			for s in net.online.size():
 				if not net.online[s]: l.append(match_.name_of(s))
 			title = "WAITING FOR THE OTHERS"; text = "%s still loading." % (", ".join(l) + (" is" if l.size() == 1 else " are")) if l.size() > 0 else "All are here."
-		"lost": if now - _wait_t > 1.5: title = "CONNECTION LOST"; text = "Trying again. The others play on."
+		"lost":
+			if net.updating: title = "SERVER IS UPDATING"; text = "The match continues in a moment."
+			elif now - _wait_t > 1.5: title = "CONNECTION LOST"; text = "Trying again. The others play on."
 		"failed": title = "NO MATCH"; text = net.message
 		"running": if match_.far(): title = "CATCHING UP"; text = "%d of %d minutes" % [match_.played / 1800, (match_.played / 30 + int(net.behind())) / 60]
 		"ended": if _closed and not match_.far() and game and not game.ended: title = "THE MATCH IS CLOSED"; text = "Everybody has left, or it ran for too long."
