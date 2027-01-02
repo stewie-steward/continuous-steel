@@ -162,6 +162,7 @@ func _cloud_slots() -> Dictionary:
 	for s: String in ["1", "2", "3", "auto"]:
 		var p := _path(s)
 		out[s] = {"read": func() -> PackedByteArray: return FileAccess.get_file_as_bytes(p) if FileAccess.file_exists(p) else PackedByteArray(),
+			"time": func() -> int: return FileAccess.get_modified_time(p),
 			"write": func(b: PackedByteArray) -> void:
 				if b.is_empty(): DirAccess.remove_absolute(p)
 				else:
@@ -213,7 +214,7 @@ func _continue() -> void:
 		return
 	var best := ""
 	for s in saves():
-		if best == "" or FileAccess.get_modified_time(_path(s)) > FileAccess.get_modified_time(_path(best)): best = s
+		if best == "" or _saved_at(s) > _saved_at(best): best = s
 	var why := load_slot(best)
 	if why != "": load_page(false); menu.say(why.to_upper(), false)
 
@@ -361,10 +362,15 @@ func load_slot(slot: String) -> String:                    # "" = fine
 	if why == "": _open(s, "loaded")
 	return why
 
+# a save from another device keeps the time it was made there
+func _saved_at(s: String) -> int:
+	var t: int = menu.cloud.saved_at(s, FileAccess.get_file_as_bytes(_path(s)))
+	return t if t > 0 else FileAccess.get_modified_time(_path(s))
+
 func _slot_name(s: String) -> String:
 	var t := "AUTOSAVE" if s == "auto" else "SLOT " + s
 	if not FileAccess.file_exists(_path(s)): return t + "   EMPTY"
-	return "%s   %s" % [t, Time.get_datetime_string_from_unix_time(FileAccess.get_modified_time(_path(s)) + Time.get_time_zone_from_system().bias * 60, true).left(16)]
+	return "%s   %s" % [t, Time.get_datetime_string_from_unix_time(_saved_at(s) + Time.get_time_zone_from_system().bias * 60, true).left(16)]
 
 func _slot_page(name_: String, title: String, back: Callable) -> void:
 	menu.open(name_, title, back, {"dim": menu.in_match(), "area": Rect2(560, 236, 800, 700), "width": 800.0, "title_at": Vector2(960, 150), "tip_at": Vector2(960, 205), "tip_align": 1})
